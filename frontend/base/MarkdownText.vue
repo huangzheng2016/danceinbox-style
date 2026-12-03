@@ -16,17 +16,60 @@ md.renderer.rules.table_close = () => '</table></div>'
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { writeClipboard } from './clipboard'
+import { toast } from './toast'
 
 // Renders Markdown from models or users. Raw HTML in the source is shown as text,
 // links open in a new tab without access to this page, and wide tables scroll.
 // While streaming, re-rendering is coalesced to one per animation frame.
 const props = withDefaults(defineProps<{ source: string; streaming?: boolean }>(), { streaming: false })
 
+const root = ref<HTMLElement | null>(null)
 const html = ref('')
 let frame = 0
+const copyTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
 
 function render(src: string, streaming: boolean) {
   return md.render(streaming ? healStreamingMarkdown(src) : src)
+}
+
+function clearCopyTimers() {
+  for (const t of copyTimers.values()) clearTimeout(t)
+  copyTimers.clear()
+}
+
+function attachCopyButtons() {
+  if (props.streaming || !root.value) return
+  for (const pre of root.value.querySelectorAll('pre')) {
+    if (pre.querySelector('.md-copy')) continue
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'md-copy'
+    btn.setAttribute('aria-label', '复制代码')
+    btn.textContent = '复制'
+    pre.appendChild(btn)
+  }
+}
+
+async function onClick(e: MouseEvent) {
+  const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('.md-copy')
+  if (!btn) return
+  const code = btn.parentElement?.querySelector('code')?.textContent ?? ''
+  if (!(await writeClipboard(code))) {
+    toast.error('复制失败：浏览器未允许访问剪贴板')
+    return
+  }
+  btn.textContent = '已复制'
+  btn.classList.add('copied')
+  clearTimeout(copyTimers.get(btn))
+  copyTimers.set(
+    btn,
+    setTimeout(() => {
+      btn.textContent = '复制'
+      btn.classList.remove('copied')
+      copyTimers.delete(btn)
+    }, 1500),
+  )
 }
 
 watch(
@@ -51,12 +94,23 @@ watch(
     }
   },
 )
-onBeforeUnmount(() => cancelAnimationFrame(frame))
+watch(
+  [html, () => props.streaming],
+  () => {
+    clearCopyTimers()
+    attachCopyButtons()
+  },
+  { flush: 'post', immediate: true },
+)
+onBeforeUnmount(() => {
+  cancelAnimationFrame(frame)
+  clearCopyTimers()
+})
 </script>
 
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -->
-  <div class="md" :class="{ streaming }" v-html="html" />
+  <div ref="root" class="md" :class="{ streaming }" @click="onClick" v-html="html" />
 </template>
 
 <style scoped>
@@ -96,6 +150,32 @@ onBeforeUnmount(() => cancelAnimationFrame(frame))
 .md :deep(img) {
   max-width: 100%;
   height: auto;
+}
+.md :deep(pre) {
+  position: relative;
+}
+.md :deep(.md-copy) {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.md :deep(pre:hover .md-copy),
+.md :deep(.md-copy:focus-visible),
+.md :deep(.md-copy.copied) {
+  opacity: 1;
+}
+.md :deep(.md-copy.copied) {
+  color: var(--success);
 }
 .md :deep(.md-table) {
   overflow-x: auto;

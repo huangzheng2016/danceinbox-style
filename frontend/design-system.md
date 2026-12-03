@@ -189,7 +189,8 @@ Not in the system: drawers, WYSIWYG rich text, collaborative editing, resumable 
 - **Unsaved edits are never discarded silently.** Closing a dirty form (X, Esc, mask, 取消) or navigating away asks first.
 - **Confirm only what can hurt.** Destructive or irreversible actions confirm with a message that names the object and the consequence (`删除「订单同步」后不可恢复。`), focused on `取消`. Ordinary ones (retry, accept, refresh) do not. Do not offer a control that then refuses (a checkbox on rows that cannot be batched).
 - **Lists stay put.** A refresh keeps the current rows on screen; only the first load shows the loading row. A failed load shows the error and a `重试` button, never an empty state.
-- **URL is the state.** Filters, page, selection, and active tab survive reload, back/forward, and sharing a link. Panels that share a route preserve each other's keys.
+- **URL is the state.** Filters, page, selection, and active tab survive reload, back/forward, and sharing a link. When nested or tabbed panels coexist on one route, pass `preserveKeys` so updating one panel's query params never wipes sibling keys (e.g. `tab` or parent `id`).
+- **`int64`-safe JSON response parsing.** When backend APIs return unquoted 64-bit integer IDs (`> 2^53`), stringify those integers on the raw response text before `JSON.parse` in `api/http.ts` so JavaScript never silently rounds them.
 - **Results stay attached to their request.** When an action's result is shown under a form the user can keep editing (a probe, a preview, a test send), the result shows the inputs it was run with, not the current form values.
 - **Panels do not move while the user types.** A section's open state is its own state, not derived from whether its fields are empty.
 - **Session expiry** redirects to login with `next`, and login returns there. This is handled in `api/http.ts`; pages do nothing.

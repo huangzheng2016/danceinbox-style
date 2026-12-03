@@ -304,6 +304,12 @@ When sandbox runners stream thousands of fine-grained KAP/CLI trace events (`thi
 3. **ClickHouse archival**:
    - Long-term trace events archive to ClickHouse (`sandbox.agent_trace_events`) and query with `argMax(payload, ingested_at) ... GROUP BY seq ORDER BY seq ASC LIMIT 500` for deduplicated cursor pagination.
 
+### Multi-replica live fan-out (Redis Streams)
+
+- **Cross-replica delivery**: When API/worker replicas are horizontally scaled, publish live events to a per-run Redis Stream (`XADD ... MAXLEN ~`) and let SSE handlers follow with `XREAD BLOCK`, periodic keepalives, and a bounded `MaxDuration` cap.
+- **Terminal-run synthetic `end` guard**: If a client connects after a completed run's stream has expired or trimmed, inspect the persisted run status and immediately emit a synthetic `end`/`done` event so clients never hang.
+- **Resilience & shutdown**: Wrap stream consumers in `SubscribeWithReconnect` with panic recovery. Do not set a short global `WithWriteTimeout` on Hertz SSE servers (it kills long-lived streams). Pass a cancellable root `ctx` and `wg.Wait()` to background loops so shutdown drains cleanly.
+
 ---
 
 ## 6. Sandbox architectures
@@ -419,3 +425,11 @@ Best when running autonomous coding/investigation agents (such as Kimi Code CLI)
    - Before a run starts, if the session or sandbox has an `ArchiveKey` (or initial `SnapshotID`), `runner-entrypoint` downloads and extracts the `.tar.gz` archive (`work/`, `kimi-home/`, `runner-logs/`).
    - When the run finishes, `runner-entrypoint` tars and gzips `work/`, `kimi-home/`, and `runner-logs/` and uploads the stream to `/internal/runs/:id/archive`.
    - The server streams to a temp file while computing SHA-256 and enforcing `MaxSnapshotBytes`, validates the tar structure (`validateSessionArchive`: rejects `..`, absolute paths, symlinks/device nodes, duplicate entries, >100,000 files, or decompression bombs > `4 * MaxSnapshotBytes`), and stores it in S3 under `sessions/<run_id>/<sha256>.tar.gz`. The next turn in that session downloads this archive and passes `ResumeSessionID: session.CLISessionID`, giving full filesystem and conversation continuity across ephemeral containers.
+
+5. **Scheduling, quotas, egress & reaping**:
+   - **Quota backpressure**: `CreateSandbox` returns `HTTP 429` (`ErrQuotaExceeded`) when tenant or global capacity is full so callers requeue runs to `queued` instead of failing them.
+   - **Lease + epoch multi-replica queue**: Dispatchers claim queued runs using DB lease columns (`lease_owner`, `lease_until`, `epoch`) bounded by per-tenant `max_concurrent_runs`, preventing double execution across replicas.
+   - **Orphan & stuck-Pod reaper**: Run a periodic Kubernetes reaper to clean orphan Jobs (e.g. `> 10m` with no active run) and Pods stuck in `Terminating` (`> 5m`).
+   - **Streamer resilience**: Flush trace events in chunks (`<= 256` events/POST) and spill to a local drop-file fallback if the ingest API is transiently unreachable so the agent turn does not stall.
+   - **Hardened LLM proxy**: Set `ResponseHeaderTimeout: 5m` for long reasoning turns, track cross-replica `model_cooldowns` on upstream 429/5xx, and enforce a DNS-resolved IMDS/metadata SSRF check inside `http.Transport.DialContext`.
+   - **Dual-layer egress isolation**: Combine a `NET_ADMIN` initContainer firewall (blocking RFC1918/link-local/metadata ranges before the unprivileged main container starts) with a Kubernetes `NetworkPolicy` for defense in depth.

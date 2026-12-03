@@ -51,7 +51,8 @@ High-volume append-only tables (`run_events`, `traces`, tool execution logs, aud
 
 - **Batch writes and cursor updates; never write per token or per event.** Coalesce consecutive streaming text deltas before persisting (flush on `tool_call`/`status`/`done`, every ~250–500 ms, or when buffered ≥ 4 KiB) and use batched inserts. Sync loops pulling remote traces must advance the persisted cursor (`trace_seq`, heartbeat) **once per fetched page** with a single CAS `UpdateSimple`, and skip the update entirely when the cursor did not move.
 - **Truncate payloads on UTF-8 rune boundaries.** Cap tool arguments, results, and logs stored in SQL (e.g. 4–16 KiB) by sanitizing invalid UTF-8 (`strings.ToValidUTF8(s, "")`) and walking back to a valid rune start (`for max > 0 && !utf8.RuneStart(s[max]) { max-- }`). Never byte-slice `s[:max]` — splitting a multi-byte CJK character breaks PostgreSQL with `SQLSTATE 22021`. Put full raw outputs in object storage and store only bounded summaries or keys in SQL.
-- **Ship bounded retention and batched pruning.** Every trace/event table must have a retention window (e.g. 14 days after terminal run) and a periodic background pruner that deletes in bounded chunks (`LIMIT 5000` with a short pause between batches, daily budget above daily ingest volume) so tables never grow unbounded or lock live writes.
+- **Ship bounded retention and batched pruning.** Every trace/event table must have a retention window (e.g. 14 days after terminal run) and a periodic background pruner bounded by `MaxRowsPerSweep` and `BatchSize` (e.g. `LIMIT 5000` with a short pause between batches, daily budget above daily ingest volume). Guard child-table deletes with an `EXISTS` terminal-parent check so active runs are never pruned, and coordinate multi-replica sweeps with a database advisory lock.
+- **ClickHouse guardrails.** Alter TTLs on shard `*_local ON CLUSTER` tables with `ttl_only_drop_parts = 1` (never mutate Distributed tables directly), keep `IN` lists well below the 256 KiB `max_query_size` limit, and chunk wide time-range scans by hour or day.
 - **Keep transactions short.** Never hold an open DB transaction across LLM calls, HTTP requests, or long batch loops (avoids `idle-in-transaction` timeouts and row-lock contention).
 
 ## Transactions
@@ -72,7 +73,7 @@ Returning an error rolls back. Lock rows in a fixed order (by id) when one trans
 
 ## Deletes
 
-- Hard delete is the default. If a table needs history, add a `DeletedAt gorm.DeletedAt` column; then unique indexes on user-visible columns must include `deleted_at`, and `Unscoped()` stays out of services.
+- Hard delete is the default. If a table needs history, add a `DeletedAt gorm.DeletedAt` column; then unique indexes on user-visible columns must include `deleted_at` (or use a PostgreSQL partial unique index `WHERE deleted_at IS NULL`), and `Unscoped()` stays out of services.
 - Records that carry decisions (who approved, when) are never deleted; they change state.
 - Deleting something already gone succeeds. Deleting something in the wrong state is a conflict.
 
@@ -81,6 +82,12 @@ Returning an error rolls back. Lock rows in a fixed order (by id) when one trans
 `AutoMigrate` at startup handles additive changes only: new tables, new nullable or defaulted columns, new indexes. Renames, type changes, `NOT NULL` on populated columns, and data backfills are explicit one-off steps reviewed like code: expand (add new), backfill, switch code, contract (drop old) in separate releases. A migration that meets data it does not expect stops and reports; it never "cleans" data on its own.
 
 The primary key has no explicit `type:` tag so that it auto-increments on both MySQL and SQLite.
+
+### PostgreSQL production guardrails
+
+- **DSN timeouts & separate migration path.** Auto-inject `statement_timeout=60000` (60s) and `idle_in_transaction_session_timeout=30000` (30s) into the runtime DSN. Run schema migrations over a separate migration DSN with `lock_timeout` set (or via a `-migrate-only` initContainer/Job) to avoid multi-replica DDL races and long lock queues.
+- **Startup retry.** Retry initial database connections with bounded exponential backoff so pods survive transient DB restarts without crash-looping.
+- **Self-healing online indexes.** Before running `CREATE INDEX CONCURRENTLY`, check `pg_index.indisvalid` and `DROP INDEX CONCURRENTLY` any invalid leftover from an interrupted rollout so subsequent startups self-heal.
 
 ## Cache
 

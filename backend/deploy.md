@@ -65,6 +65,14 @@ The in-process cache does not survive restarts and is not shared between process
 
 `.github/workflows/ci.yml` runs `pnpm check`, regenerates hz / gorm-gen / wire output and fails on any diff, then `gofmt`, `go vet`, and `go test`. `frontend/dist/.gitkeep` (copied from `frontend/public`) keeps the `//go:embed` valid on a clean checkout.
 
+## Kubernetes & Distroless production notes
+
+- **Minimal runtime image**: Use `gcr.io/distroless/static-debian12:nonroot` for Go binaries on Kubernetes (no shell or package manager in production); rely on kubelet HTTP probes against `/livez` and `/healthz` rather than in-container `HEALTHCHECK` scripts.
+- **Immutable registry tags**: Build and push versioned tags to an external container registry (e.g. `registry.example.com/team/app:vYYYYMMDD`) and configure `imagePullSecrets` on workloads; avoid mutable `:latest` or node-local `:local` imports.
+- **Private `GOPROXY` in builds**: Pass credentials via BuildKit `--mount=type=secret` (e.g. `.netrc` for `goproxy.example.com`) instead of `ARG`/`ENV` so tokens never enter image layers or build history.
+- **Zero-downtime rollouts**: Configure `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1` alongside readiness probes on `/healthz`.
+- **Config mounting**: Store the full environment JSON in a Kubernetes `Secret` and mount it read-only (`readOnly: true`) at the config path; never bake real configs or secrets into the image.
+
 ## Troubleshooting
 
 - Certificates never issue: ports 80 and 443 (TCP and UDP) must be open to the internet.
