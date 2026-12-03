@@ -34,7 +34,7 @@ Pick the row by what the page does, then copy its reference.
 | Overview, dashboard | Scrolling page of cards | `scaffold/src/pages/Home.vue` |
 | Sign in, error pages | Bare page, no shell | `scaffold/src/pages/Login.vue` (route `meta.bare`) |
 
-The shell renders the page title from `app.ts` nav (or `route.meta.title`). Pages never render an `h1` or their own header. Set `role` on a `NavItem` or `NavGroup` in `app.ts` to hide entries below that role (checked via `useShellUser().hasRole`); a group with no visible children is hidden automatically.
+The shell renders the page title from `app.ts` nav (or `route.meta.title`). Pages never render an `h1` or their own header. Set `role` on a `NavItem` in `app.ts` to hide entries below that role (checked via `useShellUser().canSee`); a group with no visible children is hidden automatically.
 
 ### List + detail
 
