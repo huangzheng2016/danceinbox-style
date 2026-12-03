@@ -16,14 +16,21 @@ type redisCache struct{ c *redis.Client }
 
 // New is the Wire provider.
 func New() (Cache, error) {
+	if config.C.Redis.Addr == "" {
+		return nil, errors.New("redis addr is required")
+	}
 	c := redis.NewClient(&redis.Options{
-		Addr:     config.C.Redis.Addr,
-		Password: config.C.Redis.Password,
-		DB:       config.C.Redis.DB,
+		Addr:         config.C.Redis.Addr,
+		Password:     config.C.Redis.Password,
+		DB:           config.C.Redis.DB,
+		DialTimeout:  3 * time.Second,
+		ReadTimeout:  2 * time.Second,
+		WriteTimeout: 2 * time.Second,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := c.Ping(ctx).Err(); err != nil {
+		_ = c.Close()
 		return nil, err
 	}
 	return &redisCache{c: c}, nil

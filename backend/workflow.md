@@ -72,7 +72,7 @@ func GetExample(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	c.JSON(consts.StatusOK, &example.ExampleResp{Item: toExample(row)})
+	respondExample(ctx, c, row)
 }
 ```
 

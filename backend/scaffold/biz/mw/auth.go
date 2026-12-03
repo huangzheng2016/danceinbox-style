@@ -41,21 +41,24 @@ var publicRoutes = map[string]bool{
 // with X-Token-Refresh-Needed so the client refreshes and retries.
 func Auth() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
+		if publicRoutes[string(c.Method())+" "+c.FullPath()] {
+			c.Next(ctx)
+			return
+		}
 		uid, accessErr := verify(c.Cookie(accessCookie), "access")
 		if accessErr == nil {
 			u, err := container.Default.User.Active(ctx, uid)
 			if err == nil {
 				c.Set(ctxUser, u)
 				ctx = actor.With(ctx, u.ID)
-			} else if !isClientError(err) {
+				c.Next(ctx)
+				return
+			}
+			if !isClientError(err) {
 				resp.Fail(ctx, c, err)
 				c.Abort()
 				return
 			}
-		}
-		if publicRoutes[string(c.Method())+" "+c.FullPath()] || CurrentUser(c) != nil {
-			c.Next(ctx)
-			return
 		}
 		if _, err := verify(c.Cookie(refreshCookie), "refresh"); err == nil {
 			c.Header(HeaderRefreshNeeded, "true")

@@ -43,7 +43,7 @@ struct ExampleResp {
 
 struct SaveExampleReq {
     1: i64 id (go.tag='json:"id,string"')
-    2: string name (api.vd="len($) > 0 && len($) <= 64")
+    2: string name (api.vd="len($) > 0 && len($) <= 256")
     3: string remark
     4: bool enabled
     5: i64 owner_id (go.tag='json:"owner_id,string"')

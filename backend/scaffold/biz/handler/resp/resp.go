@@ -18,7 +18,7 @@ import (
 func Bind(c *app.RequestContext, req any) bool {
 	if err := c.BindAndValidate(req); err != nil {
 		// the binder's message is English and names Go fields; keep it in the log
-		hlog.Warnf("request_id=%s bind %s: %v", c.GetString("request_id"), c.Path(), err)
+		hlog.Warnf("request_id=%s %s %s bind: %v", c.GetString("request_id"), c.Method(), c.Path(), err)
 		write(c, errs.Invalid("请求参数错误"))
 		return false
 	}

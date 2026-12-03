@@ -44,8 +44,13 @@ export function streamRun(runId: string, onEvent: (e: SseEvent) => void, signal:
     onError: async (err) => {
       if (!(err instanceof HttpError)) return true
       if (err.status === 401 && err.refreshNeeded) {
-        await refreshSession()
-        return true
+        try {
+          await refreshSession()
+          return true
+        } catch {
+          sessionExpired()
+          return false
+        }
       }
       if (err.status === 401) sessionExpired()
       return false

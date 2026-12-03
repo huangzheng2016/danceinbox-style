@@ -9,6 +9,7 @@ import (
 	"MODULE_NAME/container"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/cloudwego/hertz/pkg/common/utils"
 )
 
@@ -24,7 +25,10 @@ func Livez(ctx context.Context, c *app.RequestContext) {
 func Healthz(ctx context.Context, c *app.RequestContext) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	deps := utils.H{"db": probe(db.Ping(ctx)), "cache": probe(container.Default.Cache.Ping(ctx))}
+	deps := utils.H{
+		"db":    probe(ctx, "db", db.Ping(ctx)),
+		"cache": probe(ctx, "cache", container.Default.Cache.Ping(ctx)),
+	}
 	status, code := "ok", http.StatusOK
 	for _, v := range deps {
 		if v != "up" {
@@ -34,9 +38,10 @@ func Healthz(ctx context.Context, c *app.RequestContext) {
 	c.JSON(code, utils.H{"status": status, "version": Version, "deps": deps})
 }
 
-func probe(err error) string {
+func probe(ctx context.Context, name string, err error) string {
 	if err != nil {
-		return "down: " + err.Error()
+		hlog.CtxErrorf(ctx, "healthz %s: %v", name, err)
+		return "down"
 	}
 	return "up"
 }

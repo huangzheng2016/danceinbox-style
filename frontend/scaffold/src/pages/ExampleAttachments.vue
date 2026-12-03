@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Reference attachments panel: drop or pick files, watch each upload, cancel or
 // retry it, then download or delete stored files.
+import { watch } from 'vue'
 import ProgressBar from '@/base/ProgressBar.vue'
 import FileUpload from '@/base/FileUpload.vue'
 import Icon from '@/base/Icon.vue'
@@ -41,6 +42,10 @@ const ACCEPT = [
 const MAX_BYTES = 20 << 20
 
 const list = useFetch((signal) => listAttachments(props.exampleId, signal), { immediate: true })
+watch(
+  () => props.exampleId,
+  () => void list.refresh(),
+)
 const upload = useUpload((file, opts) => uploadAttachment(props.exampleId, file, opts), {
   onDone: () => void list.refresh(),
 })

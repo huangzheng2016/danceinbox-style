@@ -43,7 +43,7 @@ export function usePolling(fn: () => Promise<unknown>, opts: { interval: number;
   }
 
   // enabling starts with a wait, not a run: the caller has usually just loaded
-  watch(
+  const stopWatch = watch(
     opts.enabled,
     (on) => {
       active = on
@@ -55,6 +55,7 @@ export function usePolling(fn: () => Promise<unknown>, opts: { interval: number;
   document.addEventListener('visibilitychange', onVisibility)
 
   const stop = () => {
+    stopWatch()
     active = false
     clearTimeout(timer)
     document.removeEventListener('visibilitychange', onVisibility)

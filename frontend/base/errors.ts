@@ -16,7 +16,8 @@ export function errorMessage(error: unknown): string {
 }
 
 export function isAbort(error: unknown): boolean {
-  return !!error && typeof error === 'object' && (error as { name?: string }).name === 'CanceledError'
+  const name = error && typeof error === 'object' ? (error as { name?: string }).name : ''
+  return name === 'CanceledError' || name === 'AbortError'
 }
 
 // "rpc error: code = InvalidArgument desc = 端口无效" -> "端口无效"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Icon from './Icon.vue'
 import Popover from './Popover.vue'
 import { errorMessage, isAbort } from './errors'
@@ -102,8 +102,12 @@ function hide() {
   open.value = false
   query.value = ''
   clearTimeout(timer)
-  controller?.abort()
+  const prev = controller
+  controller = null
+  prev?.abort()
 }
+
+onBeforeUnmount(hide)
 
 function choose(o: ComboOption) {
   if (props.multiple) {

@@ -1,4 +1,4 @@
-import { computed, reactive, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, reactive, watch } from 'vue'
 import { useFetch } from './useFetch'
 import { useRouteQuery } from './useRouteQuery'
 
@@ -66,10 +66,13 @@ export function useList<T, F extends Filters>(
   const total = computed(() => state.data.value?.total ?? 0)
 
   // Deleting the last row of the last page would otherwise strand the user on an empty page.
-  watch(total, (t) => {
-    const last = Math.max(1, Math.ceil(t / params.value.size))
+  watch(state.data, (d) => {
+    if (!d) return
+    const last = Math.max(1, Math.ceil(d.total / params.value.size))
     if (params.value.page > last) set({ page: last } as never)
   })
+
+  if (getCurrentScope()) onScopeDispose(() => clearTimeout(timer))
 
   return {
     filters,

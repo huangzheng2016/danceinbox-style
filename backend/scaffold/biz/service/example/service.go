@@ -230,6 +230,10 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 // Batch applies action to every id. Ids that do not exist, and enabled rows for
 // "delete", are skipped rather than failing the whole batch; the caller reports both counts.
 func (s *Service) Batch(ctx context.Context, ids []int64, action string) (done, skipped int, err error) {
+	ids = dedupIDs(ids)
+	if len(ids) == 0 {
+		return 0, 0, nil
+	}
 	e := s.q.Example
 	scope := e.WithContext(ctx).Where(e.ID.In(ids...))
 	switch action {
@@ -252,7 +256,7 @@ func (s *Service) Batch(ctx context.Context, ids []int64, action string) (done, 
 	default:
 		return 0, 0, errs.Invalid("不支持的批量操作")
 	}
-	skipped = len(ids) - done
+	skipped = max(len(ids)-done, 0)
 	if done > 0 {
 		summary := fmt.Sprintf("批量%s %d 项", batchVerb[action], done)
 		if skipped > 0 {
@@ -261,6 +265,19 @@ func (s *Service) Batch(ctx context.Context, ids []int64, action string) (done, 
 		s.audit.Record(ctx, audit.Entry{Action: model.AuditExampleBatch, TargetType: model.TargetExample, Summary: summary})
 	}
 	return done, skipped, nil
+}
+
+func dedupIDs(ids []int64) []int64 {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 var batchVerb = map[string]string{"enable": "启用", "disable": "停用", "delete": "删除"}

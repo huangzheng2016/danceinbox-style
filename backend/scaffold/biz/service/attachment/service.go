@@ -93,7 +93,10 @@ func (s *Service) Save(ctx context.Context, exampleID, userID int64, name string
 
 	hash := sha256.New()
 	head := make([]byte, 512)
-	n, _ := io.ReadFull(r, head)
+	n, err := io.ReadFull(r, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
 	head = head[:n]
 	size, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(io.MultiReader(bytes.NewReader(head), r), s.max+1))
 	if err != nil {

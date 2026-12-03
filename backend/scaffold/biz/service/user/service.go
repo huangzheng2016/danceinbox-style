@@ -68,12 +68,19 @@ func (s *Service) Names(ctx context.Context, ids []int64) (map[int64]string, err
 	if len(ids) == 0 {
 		return names, nil
 	}
+	const chunkSize = 500
 	u := s.q.User
-	rows, err := u.WithContext(ctx).Select(u.ID, u.Username).Where(u.ID.In(ids...)).Find()
-	for _, r := range rows {
-		names[r.ID] = r.Username
+	for i := 0; i < len(ids); i += chunkSize {
+		chunk := ids[i:min(i+chunkSize, len(ids))]
+		rows, err := u.WithContext(ctx).Select(u.ID, u.Username).Where(u.ID.In(chunk...)).Find()
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			names[r.ID] = r.Username
+		}
 	}
-	return names, err
+	return names, nil
 }
 
 func (s *Service) List(ctx context.Context) ([]*model.User, error) {
@@ -82,6 +89,13 @@ func (s *Service) List(ctx context.Context) ([]*model.User, error) {
 }
 
 func (s *Service) Create(ctx context.Context, username, password, role string) (*model.User, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, errs.Invalid("用户名不能为空")
+	}
+	if len([]rune(username)) > 64 {
+		return nil, errs.Invalid("用户名不超过 64 个字符")
+	}
 	switch role {
 	case model.RoleUser, model.RoleModerator, model.RoleAdmin:
 	default:
@@ -89,6 +103,9 @@ func (s *Service) Create(ctx context.Context, username, password, role string) (
 	}
 	if len(password) < 8 {
 		return nil, errs.Invalid("密码至少 8 位")
+	}
+	if len(password) > 72 {
+		return nil, errs.Invalid("密码不超过 72 个字节")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {

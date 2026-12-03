@@ -12,8 +12,9 @@ import (
 // the holder's own lock. State does not survive a restart and is not shared
 // between processes.
 type localCache struct {
-	mu    sync.Mutex
-	items map[string]entry
+	mu      sync.Mutex
+	items   map[string]entry
+	lockGen uint64
 }
 
 type entry struct {
@@ -21,8 +22,6 @@ type entry struct {
 	exp time.Time
 	gen uint64
 }
-
-var lockGen uint64
 
 // New is the Wire provider.
 func New() (Cache, error) {
@@ -77,8 +76,8 @@ func (c *localCache) TryLock(_ context.Context, key string, ttl time.Duration) (
 	if _, held := c.live(key); held {
 		return nil, false, nil
 	}
-	lockGen++
-	gen := lockGen
+	c.lockGen++
+	gen := c.lockGen
 	c.items[key] = entry{exp: expiry(ttl), gen: gen}
 	return func() {
 		c.mu.Lock()
@@ -92,7 +91,9 @@ func (c *localCache) TryLock(_ context.Context, key string, ttl time.Duration) (
 func (c *localCache) Ping(context.Context) error { return nil }
 
 func (c *localCache) sweep() {
-	for range time.Tick(time.Minute) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for range t.C {
 		c.mu.Lock()
 		for k := range c.items {
 			c.live(k)

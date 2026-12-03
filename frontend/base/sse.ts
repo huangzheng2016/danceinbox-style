@@ -78,8 +78,8 @@ export async function readEventStream(url: string, opts: StreamOptions): Promise
         if (done) break
         for (const e of feed(value)) {
           if (e.id) lastId = e.id
-          attempt = 0
           if (e.event === 'ping') continue
+          attempt = 0
           opts.onEvent(e)
           if (opts.isFinal?.(e)) {
             await reader.cancel()
@@ -99,8 +99,16 @@ export async function readEventStream(url: string, opts: StreamOptions): Promise
 }
 
 function sleep(ms: number, signal?: AbortSignal) {
+  if (signal?.aborted) return Promise.resolve()
   return new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms)
-    signal?.addEventListener('abort', () => (clearTimeout(t), resolve()), { once: true })
+    const onAbort = () => {
+      clearTimeout(t)
+      resolve()
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }

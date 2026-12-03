@@ -680,6 +680,10 @@ th.col-actions {
 td.row-actions {
   background: var(--surface-raised);
 }
+tr.selected td.row-actions,
+tr.selected:hover td.row-actions {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-raised));
+}
 td.row-actions > span {
   display: inline-flex;
   align-items: center;

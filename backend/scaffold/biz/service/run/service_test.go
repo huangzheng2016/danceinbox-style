@@ -51,10 +51,7 @@ func setup(t *testing.T, agent Agent) (*Service, *query.Query, *model.Example) {
 	if err := q.Example.WithContext(context.Background()).Create(ex); err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewService(q, unlockedCache{}, agent, settings.NewService(q, audit.NewService(q)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewService(q, unlockedCache{}, agent, settings.NewService(q, audit.NewService(q)))
 	return s, q, ex
 }
 
@@ -109,7 +106,8 @@ func TestStreamReplaysThenFollows(t *testing.T) {
 	close(agent.release)
 	events := collect(t, replay, live)
 
-	want := []string{"status", "text", "text", "tool_call", "tool_result", "status", "done"}
+	// Consecutive text chunks before a tool call are coalesced into one event.
+	want := []string{"status", "text", "tool_call", "tool_result", "status", "done"}
 	if got := types(events); len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -117,6 +115,11 @@ func TestStreamReplaysThenFollows(t *testing.T) {
 		if e.Seq != int64(i+1) {
 			t.Fatalf("event %d has seq %d: gap or duplicate", i, e.Seq)
 		}
+	}
+	var text map[string]string
+	_ = json.Unmarshal(events[1].Data, &text)
+	if text["delta"] != "你好" {
+		t.Fatalf("coalesced text %q, want 你好", text["delta"])
 	}
 	var done map[string]string
 	_ = json.Unmarshal(events[len(events)-1].Data, &done)
@@ -126,7 +129,7 @@ func TestStreamReplaysThenFollows(t *testing.T) {
 
 	// Reconnecting after seq 3 resumes exactly from 4, from the store.
 	replay, live, _, _ = s.Subscribe(ctx, run.ID, 3)
-	if live != nil || len(replay) != 4 || replay[0].Seq != 4 {
+	if live != nil || len(replay) != 3 || replay[0].Seq != 4 {
 		t.Fatalf("resume: %d events from seq %d", len(replay), replay[0].Seq)
 	}
 }
@@ -179,7 +182,7 @@ func TestRestartFailsInterruptedRuns(t *testing.T) {
 	stale := &model.Run{ExampleID: ex.ID, Status: model.RunRunning}
 	_ = q.Run.WithContext(ctx).Create(stale)
 
-	if _, err := NewService(q, unlockedCache{}, s.agent, s.settings); err != nil {
+	if err := s.RecoverOrphanRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
 	replay, live, _, _ := s.Subscribe(ctx, stale.ID, 0)
@@ -199,5 +202,31 @@ func TestPausedRunsAreRefused(t *testing.T) {
 	var e *errs.Error
 	if _, err := s.Start(ctx, ex.ID, 1); !errors.As(err, &e) || e.Code != errs.CodeConflict {
 		t.Fatalf("got %v, want conflict", err)
+	}
+}
+
+type panicAgent struct{}
+
+func (panicAgent) Run(context.Context, *model.Example, Output) error { panic("boom") }
+
+func TestPanicRecordsFailureAndEndsStream(t *testing.T) {
+	ctx := context.Background()
+	s, q, ex := setup(t, panicAgent{})
+	run, err := s.Start(ctx, ex.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, live, stop, err := s.Subscribe(ctx, run.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	events := collect(t, replay, live)
+	if len(events) == 0 || events[len(events)-1].Type != "done" {
+		t.Fatalf("expected done event, got %v", types(events))
+	}
+	got, _ := q.Run.WithContext(ctx).Where(q.Run.ID.Eq(run.ID)).First()
+	if got.Status != model.RunFailed || got.EndedAt == 0 {
+		t.Fatalf("got %s %q ended %d", got.Status, got.Error, got.EndedAt)
 	}
 }

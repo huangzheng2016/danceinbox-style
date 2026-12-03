@@ -1,13 +1,6 @@
-<script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+<script lang="ts">
 import MarkdownIt from 'markdown-it'
 import { healStreamingMarkdown } from './agent'
-
-// Renders Markdown from models or users. Raw HTML in the source is shown as text,
-// links open in a new tab without access to this page, and wide tables scroll.
-// While streaming, re-rendering is coalesced to one per animation frame and
-// unclosed fenced code blocks are temporarily closed so they do not flicker.
-const props = withDefaults(defineProps<{ source: string; streaming?: boolean }>(), { streaming: false })
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 const defaultLink =
@@ -19,6 +12,15 @@ md.renderer.rules.link_open = (tokens, idx, opts, env, self) => {
 }
 md.renderer.rules.table_open = () => '<div class="md-table"><table>'
 md.renderer.rules.table_close = () => '</table></div>'
+</script>
+
+<script setup lang="ts">
+import { onBeforeUnmount, ref, watch } from 'vue'
+
+// Renders Markdown from models or users. Raw HTML in the source is shown as text,
+// links open in a new tab without access to this page, and wide tables scroll.
+// While streaming, re-rendering is coalesced to one per animation frame.
+const props = withDefaults(defineProps<{ source: string; streaming?: boolean }>(), { streaming: false })
 
 const html = ref('')
 let frame = 0
@@ -43,7 +45,10 @@ watch(
 watch(
   () => props.streaming,
   (s) => {
-    if (!s) html.value = render(props.source, false)
+    if (!s) {
+      cancelAnimationFrame(frame)
+      html.value = render(props.source, false)
+    }
   },
 )
 onBeforeUnmount(() => cancelAnimationFrame(frame))

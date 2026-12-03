@@ -12,6 +12,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+const maxBuckets = 10000
+
 // RateLimit is a per-client-IP token bucket kept in process memory. It is correct
 // for a single replica; with several replicas, move the buckets into the cache.
 //
@@ -26,7 +28,9 @@ func RateLimit(r rate.Limit, burst int) app.HandlerFunc {
 	buckets := map[string]*bucket{}
 
 	go func() {
-		for range time.Tick(10 * time.Minute) {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for range t.C {
 			mu.Lock()
 			for ip, b := range buckets {
 				if time.Since(b.seen) > 10*time.Minute {
@@ -42,6 +46,16 @@ func RateLimit(r rate.Limit, burst int) app.HandlerFunc {
 		mu.Lock()
 		b, ok := buckets[ip]
 		if !ok {
+			if len(buckets) >= maxBuckets {
+				for k, v := range buckets {
+					if time.Since(v.seen) > 10*time.Minute {
+						delete(buckets, k)
+					}
+				}
+				if len(buckets) >= maxBuckets {
+					buckets = map[string]*bucket{}
+				}
+			}
 			b = &bucket{lim: rate.NewLimiter(r, burst)}
 			buckets[ip] = b
 		}

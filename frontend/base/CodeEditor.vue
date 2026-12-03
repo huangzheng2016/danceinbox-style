@@ -25,7 +25,11 @@ function onScroll(e: Event) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') tabTraps = false
+  if (e.key === 'Escape' && tabTraps) {
+    tabTraps = false
+    e.stopPropagation()
+    return
+  }
   if (e.key !== 'Tab' || e.shiftKey || !tabTraps) return
   e.preventDefault()
   const t = e.target as HTMLTextAreaElement

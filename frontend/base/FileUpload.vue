@@ -44,6 +44,10 @@ function take(list: FileList | null) {
   if (input.value) input.value.value = ''
 }
 
+function pick() {
+  if (!props.disabled) input.value?.click()
+}
+
 function onDrop(e: DragEvent) {
   over.value = false
   take(e.dataTransfer?.files ?? null)
@@ -57,9 +61,9 @@ function onDrop(e: DragEvent) {
     role="button"
     :tabindex="disabled ? -1 : 0"
     :aria-disabled="disabled || undefined"
-    @click="input?.click()"
-    @keydown.enter.prevent="input?.click()"
-    @keydown.space.prevent="input?.click()"
+    @click="pick"
+    @keydown.enter.prevent="pick"
+    @keydown.space.prevent="pick"
     @dragover.prevent="over = !disabled"
     @dragleave="over = false"
     @drop.prevent="onDrop"
@@ -73,6 +77,7 @@ function onDrop(e: DragEvent) {
       hidden
       :accept="acceptAttr"
       :multiple="multiple"
+      :disabled="disabled"
       @change="take(($event.target as HTMLInputElement).files)"
     />
   </div>

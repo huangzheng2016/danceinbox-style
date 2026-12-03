@@ -18,15 +18,18 @@ export type Sender<T> = (file: File, opts: { signal: AbortSignal; onProgress: (r
 export function useUpload<T>(send: Sender<T>, opts: { concurrency?: number; onDone?: (result: T) => void } = {}) {
   const items = ref<UploadItem[]>([])
   const controllers = new Map<number, AbortController>()
+  const timers = new Map<number, ReturnType<typeof setTimeout>>()
   let nextId = 1
+  let disposed = false
 
   const update = (id: number, patch: Partial<UploadItem>) => {
     items.value = items.value.map((it) => (it.id === id ? { ...it, ...patch } : it))
   }
 
   function pump() {
+    if (disposed) return
     const busy = items.value.filter((i) => i.status === 'uploading').length
-    const next = items.value.filter((i) => i.status === 'waiting').slice(0, (opts.concurrency ?? 2) - busy)
+    const next = items.value.filter((i) => i.status === 'waiting').slice(0, Math.max(0, (opts.concurrency ?? 2) - busy))
     for (const it of next) void start(it)
   }
 
@@ -36,10 +39,18 @@ export function useUpload<T>(send: Sender<T>, opts: { concurrency?: number; onDo
     update(it.id, { status: 'uploading', progress: 0, error: '' })
     try {
       const result = await send(it.file, { signal: ctrl.signal, onProgress: (p) => update(it.id, { progress: p }) })
+      if (disposed) return
       update(it.id, { status: 'done', progress: 1 })
       opts.onDone?.(result)
-      setTimeout(() => remove(it.id), 1500)
+      timers.set(
+        it.id,
+        setTimeout(() => {
+          timers.delete(it.id)
+          remove(it.id)
+        }, 1500),
+      )
     } catch (e) {
+      if (disposed) return
       if (isAbort(e) || ctrl.signal.aborted) update(it.id, { status: 'canceled' })
       else update(it.id, { status: 'failed', error: errorMessage(e) })
     } finally {
@@ -67,10 +78,20 @@ export function useUpload<T>(send: Sender<T>, opts: { concurrency?: number; onDo
   }
 
   function remove(id: number) {
+    clearTimeout(timers.get(id))
+    timers.delete(id)
     controllers.get(id)?.abort()
     items.value = items.value.filter((i) => i.id !== id)
   }
 
-  if (getCurrentScope()) onScopeDispose(() => controllers.forEach((c) => c.abort()))
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true
+      timers.forEach(clearTimeout)
+      timers.clear()
+      controllers.forEach((c) => c.abort())
+      controllers.clear()
+    })
+  }
   return { items, add, cancel, retry, remove }
 }

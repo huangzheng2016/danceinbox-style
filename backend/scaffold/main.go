@@ -56,12 +56,20 @@ func main() {
 
 func serve() {
 	handler.Version = version
+	if err := container.Default.Run.RecoverOrphanRuns(context.Background()); err != nil {
+		log.Fatalf("recover runs: %v", err)
+	}
 	h := server.Default(
 		server.WithHostPorts(config.C.Server.Addr),
 		// uploads are the largest bodies; leave room for the multipart framing
 		server.WithMaxRequestBodySize((config.C.Upload.MaxMB+1)<<20),
+		server.WithReadTimeout(30*time.Second),
+		server.WithIdleTimeout(120*time.Second),
 		server.WithExitWaitTime(5*time.Second),
 	)
+	h.OnShutdown = append(h.OnShutdown, func(context.Context) {
+		container.Default.Run.CancelAll()
+	})
 	h.Use(mw.AccessLog())
 	register(h)
 	h.Spin()

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -46,19 +47,24 @@ type Service struct {
 	cancels map[int64]context.CancelFunc
 }
 
-func NewService(q *query.Query, c cache.Cache, agent Agent, st *settings.Service) (*Service, error) {
-	s := &Service{
+func NewService(q *query.Query, c cache.Cache, agent Agent, st *settings.Service) *Service {
+	return &Service{
 		q: q, cache: c, agent: agent, settings: st,
 		slots:   make(chan struct{}, maxConcurrent),
 		subs:    map[int64]map[chan Event]struct{}{},
 		cancels: map[int64]context.CancelFunc{},
 	}
-	// A restart kills in-flight runs; record that instead of leaving them "running" forever.
-	r := q.Run
-	_, err := r.WithContext(context.Background()).
+}
+
+// RecoverOrphanRuns marks runs left queued or running by a previous process as
+// failed. Called from serve(), not NewService(), so CLI commands like adduser
+// do not kill runs in a live server.
+func (s *Service) RecoverOrphanRuns(ctx context.Context) error {
+	r := s.q.Run
+	_, err := r.WithContext(ctx).
 		Where(r.Status.In(model.RunQueued, model.RunRunning)).
 		UpdateSimple(r.Status.Value(model.RunFailed), r.Error.Value("服务重启，运行中断"), r.EndedAt.Value(time.Now().Unix()))
-	return s, err
+	return err
 }
 
 // Start begins a run of the example and returns immediately; output arrives as events.
@@ -121,14 +127,21 @@ func (s *Service) Start(ctx context.Context, exampleID, userID int64) (*model.Ru
 }
 
 func (s *Service) execute(ctx context.Context, runID int64, ex *model.Example) {
+	em := &emitter{s: s, runID: runID}
 	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("run %d: panic: %v", runID, r)
+			em.status(model.RunFailed, fmt.Sprintf("内部异常: %v", r))
+			em.emit("done", map[string]string{"status": model.RunFailed})
+		}
 		<-s.slots
 		s.mu.Lock()
-		s.cancels[runID]()
-		delete(s.cancels, runID)
+		if cancel, ok := s.cancels[runID]; ok {
+			cancel()
+			delete(s.cancels, runID)
+		}
 		s.mu.Unlock()
 	}()
-	em := &emitter{s: s, runID: runID}
 	em.status(model.RunRunning, "")
 
 	err := s.agent.Run(ctx, ex, em)
@@ -143,6 +156,19 @@ func (s *Service) execute(ctx context.Context, runID int64, ex *model.Example) {
 	}
 	em.status(status, msg)
 	em.emit("done", map[string]string{"status": status})
+}
+
+// CancelAll cancels every in-flight run, used on graceful shutdown.
+func (s *Service) CancelAll() {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.cancels))
+	for _, cancel := range s.cancels {
+		cancels = append(cancels, cancel)
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // Cancel stops a running run. Stopping a finished run is a no-op.
@@ -205,16 +231,28 @@ func (s *Service) Subscribe(ctx context.Context, runID, after int64) (replay []E
 		stop()
 		return nil, nil, nil, err
 	}
-	for _, r := range rows {
-		replay = append(replay, Event{Seq: r.Seq, Type: r.Type, Data: json.RawMessage(r.Data)})
-	}
+	replay = toEvents(rows)
 	if n := len(replay); n > 0 && replay[n-1].Type == "done" {
 		stop()
 		return replay, nil, func() {}, nil
 	}
-	// Ended without a done event: the process died mid-run (see NewService).
-	if run.EndedAt != 0 {
+	// Check after loading replay: if the run is no longer active in this process
+	// (finished in the race window or left by a crashed process), unsubscribe so
+	// the caller does not wait forever on ch.
+	s.mu.Lock()
+	_, active := s.cancels[runID]
+	s.mu.Unlock()
+	if !active || run.EndedAt != 0 {
 		stop()
+		if more, err := ev.WithContext(ctx).Where(ev.RunID.Eq(runID), ev.Seq.Gt(after)).Order(ev.Seq).Find(); err == nil {
+			replay = toEvents(more)
+		}
+		if n := len(replay); n > 0 && replay[n-1].Type == "done" {
+			return replay, nil, func() {}, nil
+		}
+		if latest, err := s.Get(ctx, runID); err == nil {
+			run = latest
+		}
 		seq := after
 		if n := len(replay); n > 0 {
 			seq = replay[n-1].Seq
@@ -223,6 +261,64 @@ func (s *Service) Subscribe(ctx context.Context, runID, after int64) (replay []E
 		return append(replay, Event{Seq: seq + 1, Type: "done", Data: data}), nil, func() {}, nil
 	}
 	return replay, ch, stop, nil
+}
+
+// PruneExpired deletes RunEvent rows for terminal runs older than retention in
+// bounded batches. Run summary rows are kept.
+func (s *Service) PruneExpired(ctx context.Context, retention time.Duration, batchSize, maxBatches int) (int64, error) {
+	if retention <= 0 {
+		return 0, nil
+	}
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	if maxBatches <= 0 {
+		maxBatches = 20
+	}
+	unlock, ok, err := s.cache.TryLock(ctx, "run:prune", time.Minute)
+	if err != nil || !ok {
+		return 0, err
+	}
+	defer unlock()
+
+	cutoff := time.Now().Add(-retention).Unix()
+	r, ev := s.q.Run, s.q.RunEvent
+	var deleted int64
+	for range maxBatches {
+		rows, err := ev.WithContext(ctx).
+			Select(ev.ID).
+			Join(r, ev.RunID.EqCol(r.ID)).
+			Where(r.EndedAt.Gt(0), r.EndedAt.Lt(cutoff)).
+			Limit(batchSize).
+			Find()
+		if err != nil {
+			return deleted, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		ids := make([]int64, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
+		}
+		res, err := ev.WithContext(ctx).Where(ev.ID.In(ids...)).Delete()
+		if err != nil {
+			return deleted, err
+		}
+		deleted += res.RowsAffected
+		if len(rows) < batchSize {
+			break
+		}
+	}
+	return deleted, nil
+}
+
+func toEvents(rows []*model.RunEvent) []Event {
+	out := make([]Event, len(rows))
+	for i, r := range rows {
+		out[i] = Event{Seq: r.Seq, Type: r.Type, Data: json.RawMessage(r.Data)}
+	}
+	return out
 }
 
 func (s *Service) publish(runID int64, e Event) {

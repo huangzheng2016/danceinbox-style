@@ -36,8 +36,8 @@ type Example struct {
 	OwnerID int64  `gorm:"not null;default:0;index"`
 	// JSON object, validated by the service; empty means none
 	Config    string `gorm:"type:text;not null"`
-	CreatedAt int64  `gorm:"autoCreateTime"`
-	UpdatedAt int64  `gorm:"autoUpdateTime"`
+	CreatedAt int64  `gorm:"autoCreateTime;index"`
+	UpdatedAt int64  `gorm:"autoUpdateTime;index"`
 }
 
 // Run is one execution of an agent against an example. Its output is the
@@ -49,7 +49,7 @@ type Run struct {
 	Error     string `gorm:"type:varchar(1000);not null;default:''"`
 	CreatedBy int64  `gorm:"not null"`
 	CreatedAt int64  `gorm:"autoCreateTime"`
-	EndedAt   int64  `gorm:"not null;default:0"`
+	EndedAt   int64  `gorm:"not null;default:0;index"`
 }
 
 type RunEvent struct {

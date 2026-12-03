@@ -23,6 +23,10 @@ const props = defineProps<{ exampleId: string; disabledReason: string }>()
 
 const { query, set } = useRouteQuery({ run: '' })
 const runs = useFetch((signal) => listRuns(props.exampleId, 1, 10, signal), { immediate: true })
+watch(
+  () => props.exampleId,
+  () => void runs.refresh(),
+)
 const items = computed(() => runs.data.value?.items ?? [])
 const anyActive = computed(() => items.value.some((r) => isActive(r.status)))
 
@@ -50,7 +54,11 @@ function follow(id: string) {
   follower = ctrl
   streamRun(
     id,
-    (e) => (transcript.value = applyEvent(transcript.value, e.event, JSON.parse(e.data), Number(e.id))),
+    (e) => {
+      try {
+        transcript.value = applyEvent(transcript.value, e.event, JSON.parse(e.data), Number(e.id))
+      } catch {}
+    },
     ctrl.signal,
   )
     .catch((err) => toast.error('读取运行输出失败', err))
@@ -61,7 +69,11 @@ function follow(id: string) {
 }
 
 watch(selectedId, follow, { immediate: true })
-onBeforeUnmount(() => follower?.abort())
+onBeforeUnmount(() => {
+  const prev = follower
+  follower = null
+  prev?.abort()
+})
 
 // ---------- actions ----------
 
@@ -145,7 +157,7 @@ const duration = (r: { created_at: number; ended_at: number }) =>
           <h3>运行 #{{ selected.id }}</h3>
           <StatusPill :value="transcript.done ? transcript.status : selected.status" :map="RUN_STATUS" />
         </div>
-        <AgentTranscript :transcript="transcript" max-height="60vh" />
+        <AgentTranscript :key="selected.id" :transcript="transcript" max-height="60vh" />
       </section>
     </div>
   </div>

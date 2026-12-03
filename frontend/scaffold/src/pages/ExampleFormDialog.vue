@@ -32,6 +32,15 @@ async function loadOwners(q: string, signal: AbortSignal) {
   return users.map((u) => ({ value: u.id, label: u.username, hint: u.email }))
 }
 
+function formatConfig(raw: string): string {
+  if (!raw) return ''
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
@@ -45,7 +54,7 @@ watch(
             remark: e.remark,
             enabled: e.status === 'enabled',
             owner: e.owner_id !== '0' ? { value: e.owner_id, label: e.owner_name } : null,
-            config: e.config ? JSON.stringify(JSON.parse(e.config), null, 2) : '',
+            config: formatConfig(e.config),
           }
         : empty(),
     )

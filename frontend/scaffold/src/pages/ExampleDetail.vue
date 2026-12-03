@@ -34,6 +34,15 @@ const id = computed(() => String(route.params.id))
 const detail = useFetch((signal) => getExample(id.value, signal))
 watch(id, () => void detail.refresh(), { immediate: true })
 const ex = computed(() => detail.data.value)
+const parsedConfig = computed(() => {
+  const raw = ex.value?.config
+  if (!raw) return ''
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
+})
 usePageTitle(() => ex.value?.name)
 
 const TABS = [
@@ -136,7 +145,7 @@ const menu = computed(() => [
           </section>
           <section v-if="ex.config" class="card">
             <div class="card-head"><h3>配置</h3></div>
-            <CodeBlock :value="JSON.parse(ex.config)" />
+            <CodeBlock :value="parsedConfig" />
           </section>
         </template>
         <template #runs>
