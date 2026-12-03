@@ -111,6 +111,7 @@ These are the decisions that keep projects consistent. Everything else is in the
 - Typed queries only; state changes are compare-and-set in `Where`.
 - Default-deny auth: sessions are required everywhere except `publicRoutes`.
 - Every change a person makes is audited by the service that makes it; runtime settings are read per use through `settings.Current` and saved as versions that never overwrite a newer one.
+- High-volume traces/streams batch DB writes and cursor updates per page (never per token/event), truncate payloads on UTF-8 rune boundaries, and ship with batched retention pruning (`backend/data.md`).
 - `go test ./...` runs with no external services; every bug fix starts with a failing test.
 - Fields some roles may not see are emptied in `convert.go`; hiding them in a page is not access control.
 

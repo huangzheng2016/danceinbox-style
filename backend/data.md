@@ -45,6 +45,15 @@ The service translates `gorm.ErrRecordNotFound` into `errs.NotFound("<对象>不
 - **Validation lives in the service**, once, so every entry point (API, admin API, jobs) gets it. References are validated there too (an owner must be an existing, active user).
 - **Batch operations** take at most 100 ids (validated in the IDL), apply what is allowed, and return `done` and `skipped` counts instead of failing the whole batch on one row. State rules still sit in `Where` (batch delete only removes disabled rows).
 
+## Traces and event streams
+
+High-volume append-only tables (`run_events`, `traces`, tool execution logs, audit streams) are the most common source of database overload. Follow four rules from day one:
+
+- **Batch writes and cursor updates; never write per token or per event.** Coalesce consecutive streaming text deltas before persisting (flush on `tool_call`/`status`/`done`, every ~250–500 ms, or when buffered ≥ 4 KiB) and use batched inserts. Sync loops pulling remote traces must advance the persisted cursor (`trace_seq`, heartbeat) **once per fetched page** with a single CAS `UpdateSimple`, and skip the update entirely when the cursor did not move.
+- **Truncate payloads on UTF-8 rune boundaries.** Cap tool arguments, results, and logs stored in SQL (e.g. 4–16 KiB) by sanitizing invalid UTF-8 (`strings.ToValidUTF8(s, "")`) and walking back to a valid rune start (`for max > 0 && !utf8.RuneStart(s[max]) { max-- }`). Never byte-slice `s[:max]` — splitting a multi-byte CJK character breaks PostgreSQL with `SQLSTATE 22021`. Put full raw outputs in object storage and store only bounded summaries or keys in SQL.
+- **Ship bounded retention and batched pruning.** Every trace/event table must have a retention window (e.g. 14 days after terminal run) and a periodic background pruner that deletes in bounded chunks (`LIMIT 5000` with a short pause between batches, daily budget above daily ingest volume) so tables never grow unbounded or lock live writes.
+- **Keep transactions short.** Never hold an open DB transaction across LLM calls, HTTP requests, or long batch loops (avoids `idle-in-transaction` timeouts and row-lock contention).
+
 ## Transactions
 
 One form, and only the `tx` handles inside it:

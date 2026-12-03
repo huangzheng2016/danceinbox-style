@@ -40,6 +40,7 @@ Backend
 - Services use only the typed query layer: no string conditions, no raw SQL, `UpdateSimple` for updates, preconditions in `Where` for state changes.
 - Every route needs a session unless it is listed in `publicRoutes` (`biz/mw/auth.go`). Role checks: `mw.RequireRole`; ownership checks: in the service. The signed-in user's id is `actor.ID(ctx)` in services.
 - Every change a person makes is audited by its service (`s.audit.Record`) after it succeeds; updates carry before/after snapshots with names, not ids.
+- High-volume traces and streamed events batch DB writes and cursor updates per page (never per token/event), truncate stored payloads on UTF-8 rune boundaries, and ship with batched retention pruning (see `backend/data.md`).
 - New behavior and every bug fix start with a failing test. `go test ./...` passes with no services running.
 
 Frontend
