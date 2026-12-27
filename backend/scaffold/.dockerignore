@@ -1,5 +1,6 @@
 .git
 .cache
+.tmp
 data
 output
 .env

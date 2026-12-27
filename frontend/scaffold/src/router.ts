@@ -4,8 +4,9 @@ import { useAuthStore, type Role } from '@/stores/auth'
 declare module 'vue-router' {
   interface RouteMeta {
     title?: string
-    // render without the shell (login, error pages)
+    // render without the shell (login, error, standalone pages)
     bare?: boolean
+    standalone?: boolean
     public?: boolean
     role?: Role
     // detail pages: path of the list they belong to, shown as a link before the title

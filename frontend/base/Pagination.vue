@@ -59,4 +59,9 @@ const pages = computed(() => Math.max(1, Math.ceil(props.total / props.size)))
   min-width: 48px;
   text-align: center;
 }
+@media (max-width: 480px) {
+  .pager {
+    flex-wrap: wrap;
+  }
+}
 </style>

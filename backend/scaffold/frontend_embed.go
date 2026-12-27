@@ -27,9 +27,19 @@ func registerFrontend(r *server.Hertz) {
 	// Vite content-hashes everything under assets/, so it can be cached forever.
 	r.GET("/assets/*path", func(ctx context.Context, c *app.RequestContext) {
 		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		c.Header("X-Content-Type-Options", "nosniff")
 		files(ctx, c)
 	})
-	r.GET("/fonts/*path", files)
+	r.GET("/fonts/*path", func(ctx context.Context, c *app.RequestContext) {
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		c.Header("X-Content-Type-Options", "nosniff")
+		files(ctx, c)
+	})
+	r.GET("/theme-init.js", func(ctx context.Context, c *app.RequestContext) {
+		c.Header("Cache-Control", "public, max-age=86400")
+		c.Header("X-Content-Type-Options", "nosniff")
+		files(ctx, c)
+	})
 
 	index, _ := fs.ReadFile(sub, "index.html")
 	r.NoRoute(func(ctx context.Context, c *app.RequestContext) {
@@ -44,6 +54,7 @@ func registerFrontend(r *server.Hertz) {
 		}
 		// index.html names the current hashed assets, so it must never be cached.
 		c.Header("Cache-Control", "no-cache")
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", index)
 	})
 }

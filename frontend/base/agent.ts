@@ -55,9 +55,10 @@ type Payload = Record<string, unknown>
 
 const TARGET_KEYS = ['command', 'cmd', 'path', 'file_path', 'query', 'sql', 'url', 'name', 'id'] as const
 
-// Temporarily closes an unclosed fenced code block while streaming Markdown so
-// half-streamed code blocks do not flicker as plain text.
+// Temporarily closes an unclosed fenced code block, inline code span, or bold span
+// while streaming Markdown so half-streamed syntax does not flicker as raw text.
 export function healStreamingMarkdown(src: string): string {
+  if (!src) return ''
   let openMarker = ''
   for (const line of src.split('\n')) {
     const m = /^\s*(`{3,}|~{3,})/.exec(line)
@@ -69,7 +70,14 @@ export function healStreamingMarkdown(src: string): string {
       openMarker = ''
     }
   }
-  return openMarker ? `${src}\n${openMarker}` : src
+  if (openMarker) return `${src}\n${openMarker}`
+  const lastLine = src.slice(src.lastIndexOf('\n') + 1)
+  if (/^\s*(`{3,}|~{3,})/.test(lastLine)) return src
+  const backticks = (lastLine.match(/`/g) ?? []).length
+  if (backticks % 2 === 1) return `${src}\``
+  const bolds = (lastLine.match(/\*\*/g) ?? []).length
+  if (bolds % 2 === 1) return `${src}**`
+  return src
 }
 
 // Extracts a concise, human-readable summary of tool arguments for a 1-line header.

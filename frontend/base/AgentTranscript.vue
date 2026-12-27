@@ -18,8 +18,14 @@ const props = withDefaults(defineProps<{ transcript: Transcript; maxHeight?: str
 const box = ref<HTMLElement | null>(null)
 const following = ref(true)
 const openMap = ref<Record<string, boolean>>({})
+const visibleCount = ref(100)
 
 const displayBlocks = computed(() => groupBlocks(props.transcript.blocks, props.foldProcess))
+const hiddenCount = computed(() => Math.max(0, displayBlocks.value.length - visibleCount.value))
+const visibleBlocks = computed(() => {
+  const start = hiddenCount.value
+  return displayBlocks.value.slice(start).map((block, offset) => ({ block, index: start + offset }))
+})
 
 function isThinkOpen(key: string): boolean {
   return openMap.value[key] ?? false
@@ -31,6 +37,26 @@ function isProcessOpen(g: ProcessBlock): boolean {
 
 function toggleKey(key: string, current: boolean) {
   openMap.value[key] = !current
+}
+
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  if (el && el.scrollHeight > el.clientHeight) return el
+  let cur = el?.parentElement ?? null
+  while (cur) {
+    const style = getComputedStyle(cur)
+    if (/(auto|scroll)/.test(style.overflowY) && cur.scrollHeight > cur.clientHeight) return cur
+    cur = cur.parentElement
+  }
+  return el
+}
+
+async function showEarlierGroups() {
+  const scroller = findScrollParent(box.value)
+  const prevHeight = scroller?.scrollHeight ?? 0
+  const prevTop = scroller?.scrollTop ?? 0
+  visibleCount.value += 100
+  await nextTick()
+  if (scroller) scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight)
 }
 
 function atBottom() {
@@ -46,6 +72,13 @@ function toBottom() {
   box.value?.scrollTo({ top: box.value.scrollHeight })
   following.value = true
 }
+
+watch(
+  () => props.transcript.blocks.length,
+  (len) => {
+    if (len === 0) visibleCount.value = 100
+  },
+)
 
 watch(
   () => props.transcript,
@@ -70,7 +103,10 @@ const runError = () => {
 <template>
   <div class="transcript-wrap">
     <div ref="box" class="transcript" :style="{ maxHeight }" @scroll="onScroll">
-      <template v-for="(b, i) in displayBlocks" :key="i">
+      <button v-if="hiddenCount > 0" type="button" class="btn-sm transcript-earlier" @click="showEarlierGroups">
+        显示更早的记录（还有 {{ fmtNumber(hiddenCount) }} 段）
+      </button>
+      <template v-for="{ block: b, index: i } in visibleBlocks" :key="b.kind === 'process' ? b.key : i">
         <MarkdownText
           v-if="b.kind === 'text'"
           :source="b.text"
@@ -148,6 +184,9 @@ const runError = () => {
   gap: var(--space-3);
   overflow-y: auto;
 }
+.transcript-earlier {
+  align-self: center;
+}
 .think,
 .process {
   border: 1px solid var(--border);
@@ -183,7 +222,7 @@ const runError = () => {
   transform: rotate(90deg);
 }
 .think-body {
-  max-height: 280px;
+  max-height: min(50dvh, 480px);
   overflow-y: auto;
   padding: var(--space-2) 10px 10px;
   color: var(--text-secondary);

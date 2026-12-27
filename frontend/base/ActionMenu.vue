@@ -15,8 +15,7 @@ export interface MenuItem {
   onSelect: () => void
 }
 
-// Default trigger is the row "more" button. Pass label/icon for a labelled trigger
-// (e.g. the user menu in the shell header).
+// Default trigger is the row "more" button. Pass label/icon for a labelled trigger.
 withDefaults(defineProps<{ items: MenuItem[]; label?: string; icon?: IconName }>(), {
   label: '',
   icon: 'dots',

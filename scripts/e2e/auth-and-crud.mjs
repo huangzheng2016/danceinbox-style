@@ -84,7 +84,7 @@ await step('logout via user menu', async () => {
   await page.fill('input[type=password]', 'password1')
   await page.click('button[type=submit]')
   await page.waitForURL(/#\/examples/)
-  await page.click('header [aria-haspopup=menu]')
+  await page.click('aside [aria-haspopup=menu]')
   await page.click('[role=menuitem]:has-text("退出登录")')
   await page.waitForURL(/#\/login/)
   await page.goto(base + '/#/')

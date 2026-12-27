@@ -9,6 +9,12 @@ export interface Label {
 export type LabelMap = Record<string, Label>
 
 // PROJECT: replace the example below with the project's enums.
+export const USER_ROLE = {
+  ADMIN: { text: '管理员', tone: 'accent' },
+  MODERATOR: { text: '操作员', tone: 'info' },
+  USER: { text: '普通用户', tone: 'neutral' },
+} satisfies LabelMap
+
 export const EXAMPLE_STATUS = {
   enabled: { text: '已启用', tone: 'success' },
   disabled: { text: '已停用', tone: 'neutral' },

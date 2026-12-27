@@ -1,8 +1,10 @@
 // PROJECT FILE: the only template file a project edits. Everything else in this
 // directory is copied verbatim and updated by re-copying from the skill.
-import { computed } from 'vue'
+import { computed, type ComputedRef } from 'vue'
 import { useRouter } from 'vue-router'
+import { fmtLabel } from './format'
 import type { IconName } from './icons'
+import { USER_ROLE } from './labels'
 import { listExamples } from '@/api/example'
 import { useAuthStore, type Role } from '@/stores/auth'
 
@@ -59,12 +61,24 @@ export async function loadNavBadges(signal: AbortSignal): Promise<Record<string,
   return { '/examples': { count: disabled.total, tip: `${disabled.total} 个示例已停用` } }
 }
 
+export interface ShellUser {
+  name: ComputedRef<string>
+  email?: ComputedRef<string>
+  roleLabel?: ComputedRef<string>
+  avatarUrl?: ComputedRef<string>
+  canSee: (item: NavItem) => boolean
+  refresh?: () => Promise<void>
+  logout?: () => Promise<void>
+}
+
 // Called once inside the shell's setup.
-export function useShellUser() {
+export function useShellUser(): ShellUser {
   const auth = useAuthStore()
   const router = useRouter()
   return {
     name: computed(() => auth.user?.username ?? ''),
+    email: computed(() => auth.user?.email ?? ''),
+    roleLabel: computed(() => (auth.user?.role ? fmtLabel(USER_ROLE, auth.user.role) : '')),
     canSee: (item: NavItem) => !item.role || auth.hasRole(item.role),
     logout: async () => {
       await auth.logout()

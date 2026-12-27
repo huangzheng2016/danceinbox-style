@@ -132,9 +132,11 @@ describe('agent transcript', () => {
     expect(grouped[1]).toEqual({ kind: 'text', text: '结论正常' })
   })
 
-  it('heals unclosed code fences while streaming Markdown', () => {
+  it('heals unclosed code fences, inline code, and bold spans while streaming Markdown', () => {
     expect(healStreamingMarkdown('示例：\n```go\nfmt.Println(1)')).toBe('示例：\n```go\nfmt.Println(1)\n```')
     expect(healStreamingMarkdown('```go\nfmt.Println(1)\n```')).toBe('```go\nfmt.Println(1)\n```')
+    expect(healStreamingMarkdown('执行 `kubectl get')).toBe('执行 `kubectl get`')
+    expect(healStreamingMarkdown('结论：**高危')).toBe('结论：**高危**')
   })
 })
 

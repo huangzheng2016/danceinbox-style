@@ -35,12 +35,20 @@ function onKeydown(e: KeyboardEvent) {
 <style scoped>
 .segmented {
   display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
   gap: 2px;
   padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
   background: var(--surface-muted);
   border-radius: var(--radius-sm);
 }
+.segmented::-webkit-scrollbar {
+  display: none;
+}
 .segmented button {
+  flex-shrink: 0;
   height: calc(var(--control-h) - 4px);
   padding: 0 10px;
   color: var(--text-secondary);

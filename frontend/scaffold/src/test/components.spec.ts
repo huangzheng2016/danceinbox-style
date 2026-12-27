@@ -3,7 +3,9 @@ import { defineComponent, h, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import Combobox, { type ComboOption } from '@/base/Combobox.vue'
 import Segmented from '@/base/Segmented.vue'
+import SidebarUserCard from '@/base/SidebarUserCard.vue'
 import SortTh from '@/base/SortTh.vue'
+import UserAvatar from '@/base/UserAvatar.vue'
 import { rangeBounds } from '@/base/time'
 import { useSelection } from '@/base/useSelection'
 import { useDirtyGuard } from '@/base/useDirtyGuard'
@@ -218,5 +220,91 @@ describe('useFormValidation', () => {
     expect(v.error('name')).toBe('')
     expect(v.validate()).toBe(false)
     expect(v.error('name')).toBe('请输入名称')
+  })
+})
+
+describe('UserAvatar', () => {
+  it('derives deterministic initials from clean display name and falls back after image error', async () => {
+    const w = mount(UserAvatar, { props: { name: 'alice@example.test', size: 'sm' } })
+    expect(w.find('.user-avatar-initials').text()).toBe('A')
+
+    const brokenUrl = 'https://example.invalid/avatar-broken.png'
+    const withImg = mount(UserAvatar, { props: { name: 'bob', avatarUrl: brokenUrl, size: 'md' } })
+    const img = withImg.find('img.user-avatar-img')
+    expect(img.exists()).toBe(true)
+    await img.trigger('error')
+    await nextTick()
+    expect(withImg.find('img.user-avatar-img').exists()).toBe(false)
+    expect(withImg.find('.user-avatar-initials').text()).toBe('B')
+
+    // Subsequent instances sharing the failed URL render initials immediately.
+    const second = mount(UserAvatar, { props: { name: 'bob', avatarUrl: brokenUrl } })
+    expect(second.find('img.user-avatar-img').exists()).toBe(false)
+    expect(second.find('.user-avatar-initials').text()).toBe('B')
+  })
+})
+
+describe('SidebarUserCard', () => {
+  it('shows short display name in trigger and full email, role, and actions in upward popover', async () => {
+    const onRefresh = vi.fn()
+    const onLogout = vi.fn()
+    const w = mount(SidebarUserCard, {
+      props: {
+        name: 'alice@example.test',
+        roleLabel: '管理员',
+        showRefresh: true,
+        showLogout: true,
+        onRefresh,
+        onLogout,
+      },
+      attachTo: document.body,
+    })
+
+    // Sidebar trigger strips @domain so full email never crowds the sidebar; no avatar rendered without avatarUrl.
+    expect(w.find('.sidebar-user-name').text()).toBe('alice')
+    expect(w.find('.sidebar-user-role').text()).toBe('管理员')
+    expect(w.find('.user-avatar').exists()).toBe(false)
+
+    await w.find('.sidebar-user-btn').trigger('click')
+    await nextTick()
+    expect(document.querySelector('.sidebar-user-pop .user-avatar')).toBeNull()
+    expect(document.querySelector('.sidebar-user-pop-name')?.textContent?.trim()).toBe('alice')
+    expect(document.querySelector('.sidebar-user-pop-email')?.textContent?.trim()).toBe('alice@example.test')
+    expect(document.querySelector('.sidebar-user-pop-role .pill')?.textContent?.trim()).toBe('管理员')
+
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    expect(items.map((el) => el.textContent?.trim())).toEqual(['刷新身份', '退出登录'])
+    items[0].click()
+    await flushPromises()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+
+    await w.find('.sidebar-user-btn').trigger('click')
+    await nextTick()
+    document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1].click()
+    await nextTick()
+    expect(onLogout).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides meta text in collapsed rail mode and renders user icon when avatarUrl is absent', () => {
+    const w = mount(SidebarUserCard, {
+      props: { name: '王明', email: 'bob@example.test', roleLabel: '操作员', collapsed: true },
+    })
+    expect(w.find('.sidebar-user-meta').exists()).toBe(false)
+    expect(w.find('.sidebar-user-btn').attributes('aria-label')).toBe('王明 · 操作员')
+    expect(w.find('.user-avatar').exists()).toBe(false)
+    expect(w.find('.sidebar-user-icon').exists()).toBe(true)
+  })
+
+  it('closes the teleported popover via exposed close()', async () => {
+    const w = mount(SidebarUserCard, {
+      props: { name: 'alice@example.test', roleLabel: '管理员', showRefresh: true },
+      attachTo: document.body,
+    })
+    await w.find('.sidebar-user-btn').trigger('click')
+    await nextTick()
+    expect(document.querySelector('.sidebar-user-pop')).not.toBeNull()
+    w.vm.close()
+    await nextTick()
+    expect(document.querySelector('.sidebar-user-pop')).toBeNull()
   })
 })

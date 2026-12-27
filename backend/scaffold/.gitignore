@@ -1,6 +1,7 @@
 /output/
 /data/
 /bin/
+.tmp/
 .env
 .cache/
 config/*.json

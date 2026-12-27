@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Icon from './Icon.vue'
 import { isTopLayer, lockScroll, pushLayer, removeLayer, unlockScroll } from './dialogStack'
+import { isComposingEvent } from './keyboard'
 
 const props = withDefaults(defineProps<{ open: boolean; title: string; width?: string }>(), { width: '480px' })
 const emit = defineEmits<{ close: [] }>()
@@ -17,20 +18,35 @@ let returnFocus: HTMLElement | null = null
 let pressedOnMask = false
 const depth = ref(0)
 
+function isVisible(el: HTMLElement): boolean {
+  return !el.hidden && getComputedStyle(el).display !== 'none'
+}
+
+function focusInside(): boolean {
+  const root = panel.value
+  return Boolean(root && root.contains(document.activeElement))
+}
+
 function onKeydown(e: KeyboardEvent) {
+  if (isComposingEvent(e)) return
   if (!isTopLayer(layer)) return
   if (e.key === 'Escape') {
     e.preventDefault()
     emit('close')
   } else if (e.key === 'Tab' && panel.value) {
-    const items = [...panel.value.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent)
-    if (items.length === 0) return e.preventDefault()
+    const items = [...panel.value.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(isVisible)
+    if (items.length === 0) {
+      e.preventDefault()
+      panel.value.focus()
+      return
+    }
     const first = items[0]
     const last = items[items.length - 1]
-    if (e.shiftKey && document.activeElement === first) {
+    const inside = focusInside()
+    if (e.shiftKey && (!inside || document.activeElement === first)) {
       e.preventDefault()
       last.focus()
-    } else if (!e.shiftKey && document.activeElement === last) {
+    } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
       e.preventDefault()
       first.focus()
     }
@@ -98,7 +114,7 @@ onBeforeUnmount(() => {
           role="dialog"
           aria-modal="true"
           :aria-labelledby="titleId"
-          :style="{ width: `min(${width}, 100%)` }"
+          :style="{ '--dialog-w': width }"
           tabindex="-1"
         >
           <header class="dialog-head">
@@ -134,11 +150,11 @@ onBeforeUnmount(() => {
 .dialog {
   display: flex;
   flex-direction: column;
+  width: min(var(--dialog-w, 480px), 100%);
   max-height: calc(100dvh - 32px);
-  background: var(--surface-raised);
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-dialog);
+  border-radius: var(--radius-lg);
   outline: none;
 }
 
@@ -147,25 +163,49 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border);
 }
 .dialog-head h2 {
   flex: 1;
+  min-width: 0;
   font-size: var(--text-lg);
+  overflow-wrap: anywhere;
 }
 
 .dialog-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-1) var(--space-5) var(--space-5);
+  padding: var(--space-4) var(--space-5);
 }
 
 .dialog-foot {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-5);
   border-top: 1px solid var(--border);
+}
+
+@media (max-width: 640px) {
+  .dialog-mask {
+    padding: var(--space-2);
+  }
+  .dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px - env(safe-area-inset-bottom, 0px));
+  }
+  .dialog-head,
+  .dialog-body {
+    padding: var(--space-3);
+  }
+  .dialog-body:last-child,
+  .dialog-foot {
+    padding: var(--space-3);
+    padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .dialog-enter-active,

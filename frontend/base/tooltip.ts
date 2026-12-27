@@ -1,10 +1,13 @@
 import type { Directive } from 'vue'
+import { isComposingEvent } from './keyboard'
 
 // Tooltips. One floating label for the whole app, installed once in main.ts.
 // Sources, in order:
-//   v-tip="text"               any element: a disabled button's reason, a time's full value
-//   .btn-icon[aria-label]      icon-only buttons show their label with no extra markup
-//   .truncate that overflows   shows its full text
+//   v-tip="text"                    any element: a disabled button's reason, a time's full value
+//   .btn-icon[aria-label]           icon-only buttons show their label with no extra markup
+//   .combo-x[aria-label]            combobox clear/remove controls show their label
+//   .filter-chip button[aria-label] filter removal controls show their label
+//   .truncate / .cell-truncate      overflowing truncated text shows its full content
 // Pages do not use the title attribute: it appears after a second, looks foreign, and never
 // shows on a disabled button. Opens after a short hover, at once on keyboard focus, and at
 // once while moving along a row of tipped controls. Touch never opens it, so a tip must
@@ -30,8 +33,14 @@ let hiddenAt = 0
 function textFor(el: Element): string {
   const own = texts.get(el)
   if (own) return own
-  if (el.matches('.btn-icon[aria-label]')) return el.getAttribute('aria-label') ?? ''
-  if (el.matches('.truncate') && el.scrollWidth > el.clientWidth) return el.textContent?.trim() ?? ''
+  if (
+    el.matches(
+      '.btn-icon[aria-label], .combo-x[aria-label], .filter-chip > button[aria-label], .filter-chip button[aria-label]',
+    )
+  ) {
+    return el.getAttribute('aria-label') ?? ''
+  }
+  if (el.matches('.truncate, .cell-truncate') && el.scrollWidth > el.clientWidth) return el.textContent?.trim() ?? ''
   return ''
 }
 
@@ -117,6 +126,7 @@ function onFocusIn(e: FocusEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (isComposingEvent(e)) return
   if (e.key === 'Escape') hide()
 }
 

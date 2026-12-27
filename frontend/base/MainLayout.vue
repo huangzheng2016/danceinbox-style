@@ -1,19 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
-import ActionMenu from './ActionMenu.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import Icon from './Icon.vue'
-import { app, loadNavBadges, nav, useShellUser, type NavBadge, type NavEntry, type NavGroup, type NavItem } from './app'
+import SidebarUserCard from './SidebarUserCard.vue'
+import {
+  app,
+  loadNavBadges,
+  nav,
+  useShellUser,
+  type NavBadge,
+  type NavEntry,
+  type NavGroup,
+  type NavItem,
+  type ShellUser,
+} from './app'
 import { readFrom } from './backLink'
 import { vTip } from './tooltip'
 import { isTopLayer, pushLayer, removeLayer } from './dialogStack'
+import { isComposingEvent } from './keyboard'
 import { dismissToast, toasts } from './toast'
 import { pageTitle } from './usePageTitle'
 import { usePolling } from './usePolling'
 
 const route = useRoute()
-const user = useShellUser()
+const user: ShellUser = useShellUser()
 
 const COLLAPSED_KEY = `${app.storagePrefix}.sidebar.collapsed`
 const EXPANDED_KEY = `${app.storagePrefix}.nav.expanded`
@@ -57,7 +68,7 @@ function groupBadge(g: NavGroup): NavBadge | undefined {
   return count ? { count, tip: g.children.flatMap((c) => badgeOf(c)?.tip ?? []).join('\n') } : undefined
 }
 const fmtBadge = (n: number) => (n > 99 ? '99+' : String(n))
-const signedIn = computed(() => !!user.name.value)
+const signedIn = computed(() => Boolean(user.name.value || user.email?.value))
 usePolling(refreshBadges, { interval: 60_000, enabled: signedIn })
 watch(
   [signedIn, () => route.path],
@@ -106,6 +117,7 @@ const parent = computed<{ to: string; label: string } | undefined>(() => {
 watch(title, (t) => (document.title = t === app.name ? t : `${t} - ${app.name}`), { immediate: true })
 
 const isActive = (item: NavItem) => active.value?.item === item
+const isStandalone = computed(() => Boolean(route.meta.bare || route.meta.standalone))
 
 // ---------- sidebar: desktop collapse, narrow floating panel ----------
 
@@ -115,6 +127,7 @@ const navOpen = ref(false)
 const rail = computed(() => collapsed.value && !narrow.value)
 const sidebar = ref<HTMLElement | null>(null)
 const navToggle = ref<HTMLButtonElement | null>(null)
+const userCard = ref<InstanceType<typeof SidebarUserCard> | null>(null)
 const panelLayer = Symbol('nav-panel')
 
 function toggleCollapsed() {
@@ -134,13 +147,18 @@ function toggleGroup(g: NavGroup) {
 }
 
 function onPanelKey(e: KeyboardEvent) {
+  if (isComposingEvent(e)) return
   if (e.key === 'Escape' && isTopLayer(panelLayer)) {
     navOpen.value = false
     navToggle.value?.focus()
   }
 }
 function onPanelOutside(e: PointerEvent) {
-  const t = e.target as Node
+  if (!isTopLayer(panelLayer)) return
+  const t = e.target as Node | null
+  if (!t) return
+  const el = t instanceof Element ? t : t.parentElement
+  if (el?.closest('.popover')) return
   if (!sidebar.value?.contains(t) && !navToggle.value?.contains(t)) navOpen.value = false
 }
 
@@ -151,18 +169,41 @@ watch(navOpen, (open) => {
     document.addEventListener('pointerdown', onPanelOutside, true)
     void nextTick(() => sidebar.value?.querySelector<HTMLElement>('a, button')?.focus())
   } else {
+    userCard.value?.close()
     removeLayer(panelLayer)
     window.removeEventListener('keydown', onPanelKey)
     document.removeEventListener('pointerdown', onPanelOutside, true)
   }
 })
 
+// 50-entry route scroll restoration on back/forward (popstate) navigation
 const stage = ref<HTMLElement | null>(null)
+const scrollPositions = new Map<string, number>()
+let popNavigation = false
+const onPopState = () => {
+  popNavigation = true
+}
 watch(
-  () => route.path,
-  () => {
+  () => route.fullPath,
+  (to, from, onCleanup) => {
+    if (stage.value && from) {
+      scrollPositions.delete(from)
+      scrollPositions.set(from, stage.value.scrollTop)
+      while (scrollPositions.size > 50) scrollPositions.delete(scrollPositions.keys().next().value!)
+    }
     navOpen.value = false
-    stage.value?.scrollTo({ top: 0 })
+    userCard.value?.close()
+    const fromPop = popNavigation
+    popNavigation = false
+    const samePath = to.split('?')[0] === from?.split('?')[0]
+    let cancelled = false
+    onCleanup(() => (cancelled = true))
+    void nextTick(() => {
+      if (cancelled || !stage.value || samePath) return
+      const saved = scrollPositions.get(to)
+      if (fromPop && saved !== undefined) stage.value.scrollTo({ top: saved })
+      else stage.value.scrollTo({ top: 0 })
+    })
   },
 )
 
@@ -172,16 +213,18 @@ const onMq = (e: MediaQueryListEvent | MediaQueryList) => {
   if (!e.matches) navOpen.value = false
 }
 onMounted(() => {
+  window.addEventListener('popstate', onPopState, true)
   mq = window.matchMedia('(max-width: 960px)')
   onMq(mq)
   mq.addEventListener('change', onMq)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('popstate', onPopState, true)
   mq?.removeEventListener('change', onMq)
   navOpen.value = false
 })
 
-// ---------- theme (initial class is set by the inline script in index.html) ----------
+// ---------- theme (initial class is set by /theme-init.js in index.html) ----------
 
 const dark = ref(document.documentElement.classList.contains('dark'))
 function toggleTheme() {
@@ -192,12 +235,22 @@ function toggleTheme() {
   } catch {}
 }
 
-const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as const, onSelect: () => void user.logout() }])
+const refreshing = ref(false)
+async function onRefreshUser() {
+  if (!user.refresh || refreshing.value) return
+  refreshing.value = true
+  try {
+    await user.refresh()
+  } finally {
+    refreshing.value = false
+  }
+}
 </script>
 
 <template>
-  <RouterView v-if="route.meta.bare" />
+  <RouterView v-if="isStandalone" />
   <div v-else class="shell" :class="{ rail, 'nav-open': navOpen }">
+    <div v-if="narrow && navOpen" class="nav-backdrop" aria-hidden="true" @click.self="navOpen = false" />
     <aside ref="sidebar" class="sidebar" :aria-label="narrow ? '导航' : undefined">
       <RouterLink to="/" class="brand">
         <span class="brand-mark">{{ app.name.slice(0, 1) }}</span>
@@ -270,6 +323,22 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
       >
         <Icon name="panel-left" />
       </button>
+
+      <div v-if="signedIn" class="sidebar-footer">
+        <SidebarUserCard
+          ref="userCard"
+          :name="user.name.value"
+          :email="user.email?.value"
+          :role-label="user.roleLabel?.value"
+          :avatar-url="user.avatarUrl?.value"
+          :collapsed="rail"
+          :refreshing="refreshing"
+          :show-refresh="Boolean(user.refresh)"
+          :show-logout="Boolean(user.logout)"
+          @refresh="onRefreshUser"
+          @logout="() => void user.logout?.()"
+        />
+      </div>
     </aside>
 
     <div class="main">
@@ -299,7 +368,6 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
         >
           <Icon :name="dark ? 'sun' : 'moon'" />
         </button>
-        <ActionMenu v-if="user.name.value" :items="userMenu" :label="user.name.value" icon="user" />
       </header>
 
       <main ref="stage" class="stage">
@@ -308,7 +376,7 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
     </div>
   </div>
 
-  <div class="toasts" aria-live="polite">
+  <div class="toasts toast-stack" aria-live="polite">
     <div v-for="t in toasts" :key="t.id" class="toast" :role="t.kind === 'error' ? 'alert' : 'status'">
       <Icon :name="t.kind === 'success' ? 'check-circle' : 'x-circle'" :class="t.kind" />
       <span class="toast-text">{{ t.text }}</span>
@@ -340,7 +408,7 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
   min-height: 0;
   padding: var(--space-2);
   overflow: hidden;
-  background: var(--surface);
+  background: var(--aside-bg);
   border-right: 1px solid var(--border);
 }
 
@@ -363,9 +431,10 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
   width: 28px;
   height: 28px;
   font-weight: 700;
-  color: var(--on-accent);
-  background: var(--accent);
-  border-radius: var(--radius-sm);
+  color: var(--accent-text);
+  background: var(--brand-mark-bg);
+  border: 1px solid var(--floating-border);
+  border-radius: var(--radius-md);
 }
 .brand-name {
   font-weight: 700;
@@ -455,6 +524,11 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
 .collapse-toggle {
   flex-shrink: 0;
 }
+.sidebar-footer {
+  flex-shrink: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
 
 .main {
   display: flex;
@@ -470,7 +544,7 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
   flex-shrink: 0;
   height: var(--header-h);
   padding: 0 var(--space-3) 0 var(--space-5);
-  background: var(--surface);
+  background: var(--header-bg);
   border-bottom: 1px solid var(--border);
 }
 .title {
@@ -516,10 +590,15 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
   overflow: hidden;
 }
 
-.toasts {
+.nav-backdrop {
+  display: none;
+}
+
+.toasts,
+.toast-stack {
   position: fixed;
   right: var(--space-4);
-  bottom: var(--space-4);
+  bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
@@ -541,10 +620,10 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
   margin-top: 2px;
 }
 .toast .success {
-  color: var(--success);
+  color: var(--success-text);
 }
 .toast .error {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 .toast-text {
   flex: 1;
@@ -570,37 +649,49 @@ const userMenu = computed(() => [{ label: '退出登录', icon: 'log-out' as con
   .collapse-toggle {
     display: none;
   }
+  .nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-popover);
+    background: var(--mask);
+  }
   .sidebar {
     position: fixed;
-    top: calc(var(--header-h) + 4px);
-    left: var(--space-2);
-    z-index: var(--z-popover);
-    width: min(280px, calc(100vw - 16px));
-    max-height: calc(100dvh - var(--header-h) - 12px);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-float);
+    inset: 0 auto 0 0;
+    z-index: var(--z-dialog);
+    width: min(280px, calc(100vw - 48px));
+    height: 100dvh;
+    padding-top: calc(var(--space-2) + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+    border-right: 1px solid var(--border);
+    box-shadow: var(--shadow-dialog);
     visibility: hidden;
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateX(-100%);
+    pointer-events: none;
     transition:
       opacity var(--dur-fast) var(--ease),
-      transform var(--dur-fast) var(--ease),
-      visibility 0s linear var(--dur-fast);
+      transform var(--dur) var(--ease),
+      visibility 0s linear var(--dur);
   }
   .shell.nav-open .sidebar {
     visibility: visible;
     opacity: 1;
     transform: none;
+    pointer-events: auto;
     transition:
       opacity var(--dur-fast) var(--ease),
-      transform var(--dur-fast) var(--ease);
+      transform var(--dur) var(--ease);
   }
   .stage {
     padding: var(--space-3);
+    padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
   }
-  .toasts {
+  .toasts,
+  .toast-stack {
     right: 50%;
+    bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
     transform: translateX(50%);
   }
 }
