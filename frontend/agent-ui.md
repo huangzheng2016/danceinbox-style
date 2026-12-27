@@ -24,7 +24,7 @@ Every project generated from this skill already includes these in `frontend/src/
 | `base/agent.ts` | Pure transcript reducer (`Transcript`, `ThinkBlock`, `TextBlock`, `ToolBlock`, `ProcessBlock`, `applyEvent`, `groupBlocks`, `toolSummary`) |
 | `base/MarkdownText.vue` | Safe `markdown-it` renderer (`html: false`, external links `target="_blank" rel="noopener noreferrer"`, scrollable `.md-table`, rAF-coalesced streaming re-render, `healStreamingMarkdown` unclosed code-fence closure, blinking cursor) |
 | `base/ToolCallCard.vue` | Single-line collapsible tool card with spinner/status icon, readable target summary (`toolSummary`), duration (`fmtMs`), auto-open on failure, first-line error preview when collapsed, and nested `subBlocks` timeline |
-| `base/AgentTranscript.vue` | Scroll-following transcript container rendering `ThinkBlock` (collapsible thinking with character count), `ToolCallCard`, `MarkdownText`, and optional `foldProcess` grouping (`执行过程 · 思考 N 段 · 工具 M 次`) |
+| `base/AgentTranscript.vue` | Scroll-following transcript container rendering `ThinkBlock` (collapsible thinking with character count and `min(50dvh, 480px)` body), `ToolCallCard`, `MarkdownText`, scroll-preserving windowed history (`visibleCount = 100`, `显示更早的记录`), and optional `foldProcess` grouping (`执行过程 · 思考 N 段 · 工具 M 次`) |
 
 ### Standard usage in a page (`ExampleRuns.vue`)
 
@@ -49,10 +49,11 @@ Event vocabulary accepted by `applyEvent(transcript, type, data, seq)`:
 
 While a model streams a fenced code block (```` ```go ````), the closing ```` ``` ```` has not arrived yet. Without fence healing, `markdown-it` renders the half-written block as plain paragraph text until the closing fence arrives, causing layout jumps.
 
-`healStreamingMarkdown(source)` counts fence lines (`^\s*(`{3,}|~{3,})`) and, when an opening fence is still unclosed during streaming, appends a matching closing fence before passing the string to `markdown-it`:
+`healStreamingMarkdown(source)` counts fence lines (`^\s*(`{3,}|~{3,})`) and, when an opening fence is still unclosed during streaming, appends a matching closing fence. Outside an open fence, it also checks the streaming tail line for odd counts of inline `` ` `` or `**` and closes the dangling span before passing the string to `markdown-it`:
 
 ```ts
 export function healStreamingMarkdown(src: string): string {
+  if (!src) return ''
   let openMarker = ''
   for (const line of src.split('\n')) {
     const m = /^\s*(`{3,}|~{3,})/.exec(line)
@@ -64,7 +65,14 @@ export function healStreamingMarkdown(src: string): string {
       openMarker = ''
     }
   }
-  return openMarker ? `${src}\n${openMarker}` : src
+  if (openMarker) return `${src}\n${openMarker}`
+  const lastLine = src.slice(src.lastIndexOf('\n') + 1)
+  if (/^\s*(`{3,}|~{3,})/.test(lastLine)) return src
+  const backticks = (lastLine.match(/`/g) ?? []).length
+  if (backticks % 2 === 1) return `${src}\``
+  const bolds = (lastLine.match(/\*\*/g) ?? []).length
+  if (bolds % 2 === 1) return `${src}**`
+  return src
 }
 ```
 
@@ -88,7 +96,7 @@ Interaction contract:
 - **Default state**:
   - Collapsed by default (`open = false`) so the user sees tool progress and the final answer without scrolling past walls of reasoning.
   - Clicking the header toggles `open`. Once the user manually toggles it (`toggled !== null`), their choice is preserved while new chunks stream in.
-- **Body**: Rendered with `<MarkdownText :source="b.text" :streaming="isStreamingBlock" />` inside a muted container (`max-height: 280px; overflow-y: auto; font-size: var(--text-sm); color: var(--text-secondary)`).
+- **Body**: Rendered with `<MarkdownText :source="b.text" :streaming="isStreamingBlock" />` inside a muted container (`max-height: min(50dvh, 480px); overflow-y: auto; font-size: var(--text-sm); color: var(--text-secondary)`).
 
 ---
 
@@ -147,7 +155,7 @@ Two ways subagent work arrives on the frontend:
 
 In multi-turn chat sessions or long transcripts:
 - **Earlier turns preview (`MessageBlock.vue` / `MessageBubble.vue`)**: Keep the latest assistant output fully expanded (`latestOutput = true`). Earlier user prompts or assistant outputs that exceed 3–5 lines clamp with `max-height: 5.25em; overflow: hidden` (measured via `ResizeObserver`) and offer an `展开全文` / `收起` button.
-- **Windowed rendering (`RunTranscript.vue` / `ChatItems.vue`)**: Slice rendered groups/turns to the newest `visibleCount` (e.g. `100` or `200` items). Render a top button `显示更早的记录（还有 N 段）` that increments `visibleCount` while preserving `scrollTop` (`el.scrollTop = el.scrollHeight - prevHeight + prevTop`) so expanding history never yanks the viewport.
+- **Windowed rendering (`AgentTranscript.vue` / `RunTranscript.vue`)**: Built into `base/AgentTranscript.vue` — slice rendered groups/turns to the newest `visibleCount` (`100` items by default). Render a top button `显示更早的记录（还有 N 段）` that increments `visibleCount` while preserving `scrollTop` (`el.scrollTop = prevTop + (el.scrollHeight - prevHeight)`) so expanding history never yanks the viewport.
 - **Interactive HITL cards**:
   - Render pending confirmation/question requests at the bottom of the transcript with `.alert` styling, risk pill, command/diff preview, and explicit scope buttons (`允许一次`, `本会话允许`, `永久允许`, `拒绝`).
   - For production-tagged targets, require typing the target environment name before enabling the approve buttons.

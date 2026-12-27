@@ -1,102 +1,61 @@
 # Data and Cache Conventions
 
-Rules for every service that touches the database or the cache. `biz/service/example` follows all of them; copy its shape.
+Rules for every service touching SQL, object storage, or cache. Copy `biz/service/example` for structure.
 
 ## Queries
 
-Services use only the generated, typed query layer:
+Use only the generated, typed query layer:
 
 ```go
 e := s.q.Example
 row, err := e.WithContext(ctx).Where(e.ID.Eq(id), e.Status.Eq(model.StatusEnabled)).First()
 ```
 
-- No string conditions (`Where("name = ?", v)`), no raw SQL, no `map[string]any` updates in services. If a query cannot be expressed with typed fields (aggregates, dialect functions), it becomes a typed function in `biz/dal/db` that services call.
-- Every chain starts with `WithContext(ctx)`. Background work uses a context derived from the caller or `context.WithoutCancel`, never a bare `context.Background()` in request paths.
-- Text search uses `db.Contains(field, s)`: user input is matched literally (`%` and `_` are not wildcards) and it behaves the same on MySQL and SQLite.
-- Lists use `db.Page(page, size)` then `FindByPage(offset, limit)`. It defaults to page 1 and 20 rows and caps at 50, matching the frontend's page sizes.
-- Sorting goes through `db.Order(sort, allowed)`: the client sends `name` or `-name`, the service lists the sortable columns (each must be indexed), anything else is `errs.Invalid`.
-- Time filters are half-open, `[from, to)` in unix seconds, with 0 meaning unbounded.
-- Filter in `Where`, never after `FindByPage`; post-filtering produces short pages and wrong totals.
-- `IN` lists whose size the caller controls are chunked (about 500 ids per query).
-- Related rows are loaded with a second query by ids (`Where(e.ID.In(ids...))`), not joins on generated models. Display names of referenced users and the like are resolved once per response (`user.Names(ctx, ids)` in the handler's `ownerNames`), never once per row.
+- No string conditions (`Where("name = ?", v)`), raw SQL, or `map[string]any` updates in services. Dialect-specific or aggregate queries live in typed helpers under `biz/dal/db`.
+- Always pass `WithContext(ctx)` (use `context.WithoutCancel(ctx)` for detached post-request work, never bare `context.Background()` in request paths).
+- Literal text search: `db.Contains(field, s)`. Pagination: `db.Page(page, size)` + `FindByPage` (filter in `Where`, never post-filter). Sorting: `db.Order(sort, allowed)` on indexed columns.
+- Time filters are half-open `[from, to)` in unix seconds (`0` = unbounded). Chunk caller-controlled `IN` lists (~500 IDs/query). Batch-load related names once per response (`ownerNames`), never N+1.
+- Translate `gorm.ErrRecordNotFound` -> `errs.NotFound` and `gorm.ErrDuplicatedKey` -> `errs.Conflict` inside services; GORM errors never cross service boundaries.
 
-## Not found
+## Writes & transactions
 
-The service translates `gorm.ErrRecordNotFound` into `errs.NotFound("<对象>不存在")`. `gorm` errors never cross the service boundary. `db.Init` enables `TranslateError`, so unique-key violations arrive as `gorm.ErrDuplicatedKey` and become `errs.Conflict("<字段>已存在")`.
+- **Zero-safe updates:** always use `UpdateSimple(field.Value(v), ...)` (never `Updates(&model.X{...})`, which skips zero values). Check existence via `s.Get` rather than `RowsAffected` on plain updates.
+- **State transitions (CAS):** encode preconditions in `Where` and handle `RowsAffected == 0` as already-done or `errs.Conflict` — never read-then-write for state changes, claims, or quotas.
+- **Atomic counters & optimistic locking:** use `e.Count.Add(1)` and a `Version int64` column in `Where` (`0` rows -> `errs.Conflict("数据已被修改，请刷新后重试")`).
+- **Batch operations:** cap at 100 IDs in IDL, apply state rules in `Where`, and return `done` + `skipped` counts.
+- **Transactions:** use `s.q.Transaction(func(tx *query.Query) error { ... })`, lock rows in deterministic ID order, and never hold an open DB transaction across HTTP/LLM calls or long loops.
 
-## Writes
+## Deletes & schema migrations
 
-- **Update with `UpdateSimple(field.Value(v), ...)`.** It writes zero values (`""`, `0`, `false`) and still sets `UpdatedAt`. `Updates(&model.X{...})` silently skips zero values, so a cleared field would never save; do not use it.
-- **Do not use `RowsAffected` to detect existence on plain updates.** MySQL reports rows changed, not rows matched, so saving unchanged values reports 0. Check existence first (`s.Get`), then write.
-- **State-dependent writes are compare-and-set.** Put the precondition in `Where` and treat `RowsAffected == 0` as "precondition did not hold":
+- Hard delete by default; if soft delete (`gorm.DeletedAt`) is required, include `deleted_at` in unique indexes (or PostgreSQL `WHERE deleted_at IS NULL` partial unique index) and keep `Unscoped()` out of services. Never delete decision/approval records; transition their state instead.
+- `AutoMigrate` handles additive changes only. Renames, type changes, `NOT NULL` on populated columns, and backfills follow expand -> backfill -> switch -> contract across separate releases. Omit explicit `type:` tags on auto-increment primary keys so MySQL/PostgreSQL/SQLite all work.
 
-  ```go
-  res, err := e.WithContext(ctx).Where(e.ID.Eq(id), e.Status.Eq(model.StatusDisabled)).Delete()
-  if err != nil || res.RowsAffected > 0 {
-  	return err
-  }
-  // 0 rows: either gone already (success, retries are safe) or in the wrong state (errs.Conflict)
-  ```
+## High-volume traces, streams & async jobs
 
-  A separate read followed by a write is a race; never do that for transitions, balances, claims, or quotas.
-- **Counters change atomically:** `UpdateSimple(e.Count.Add(1))`, never read-modify-write in Go.
-- **Optimistic locking** on tables edited concurrently: a `Version int64` column in the `Where` and incremented in the same `UpdateSimple`; 0 rows affected is `errs.Conflict("数据已被修改,请刷新后重试")`.
-- **Validation lives in the service**, once, so every entry point (API, admin API, jobs) gets it. References are validated there too (an owner must be an existing, active user).
-- **Batch operations** take at most 100 ids (validated in the IDL), apply what is allowed, and return `done` and `skipped` counts instead of failing the whole batch on one row. State rules still sit in `Where` (batch delete only removes disabled rows).
+- **Batch writes & cursors:** coalesce streaming deltas (flush every ~250–500ms, ≥ 4 KiB, or on structural events) and advance remote sync cursors once per fetched page via CAS `UpdateSimple`.
+- **UTF-8 safe truncation:** before storing bounded text in SQL, run `strings.ToValidUTF8(s, "")` and walk back to `utf8.RuneStart` — never byte-slice `s[:max]` (avoids PostgreSQL `SQLSTATE 22021`). Offload oversized raw blobs to object storage.
+- **Bounded retention pruning:** every append-only event/trace table ships with a retention window and advisory-locked batched pruner (`LIMIT 5000`, `MaxRowsPerSweep`, guarding active parent runs with `EXISTS`).
+- **Dual-axis job circuit breakers:** bound retryable async jobs on both `MaxAttempts` and `MaxJobAge`, checked at both `ClaimNext` and `MarkRetry`, so poisoned jobs fail deterministically instead of looping forever.
+- **Self-healing immutable snapshots:** lazily materialize missing version snapshots only when `current.Version == requestedVersion` using `ON CONFLICT DO NOTHING`.
 
-## Traces and event streams
+## PostgreSQL production guardrails
 
-High-volume append-only tables (`run_events`, `traces`, tool execution logs, audit streams) are the most common source of database overload. Follow four rules from day one:
+- **Separate runtime vs migration timeouts:** inject `statement_timeout=60000` and `idle_in_transaction_session_timeout=30000` in runtime DSNs; run migrations via a dedicated DSN/initContainer with `statement_timeout=900000` and bounded `lock_timeout=10000..60000`.
+- **Startup retry:** retry initial DB connect with bounded exponential backoff so pods survive transient DB restarts without crash-looping.
+- **Self-healing online indexes:** under `pg_advisory_xact_lock`, verify `pg_index.indisvalid`/`indisready` and index expressions; drop and recreate invalid/drifted indexes cleanly (`DROP INDEX CONCURRENTLY` outside transactions).
+- **High-churn tables:** tune `fillfactor` (`50–80`) and tighter `autovacuum_vacuum_scale_factor` (`0.01–0.05`) on hot state/run tables to preserve HOT updates and prevent dead-tuple bloat.
 
-- **Batch writes and cursor updates; never write per token or per event.** Coalesce consecutive streaming text deltas before persisting (flush on `tool_call`/`status`/`done`, every ~250–500 ms, or when buffered ≥ 4 KiB) and use batched inserts. Sync loops pulling remote traces must advance the persisted cursor (`trace_seq`, heartbeat) **once per fetched page** with a single CAS `UpdateSimple`, and skip the update entirely when the cursor did not move.
-- **Truncate payloads on UTF-8 rune boundaries.** Cap tool arguments, results, and logs stored in SQL (e.g. 4–16 KiB) by sanitizing invalid UTF-8 (`strings.ToValidUTF8(s, "")`) and walking back to a valid rune start (`for max > 0 && !utf8.RuneStart(s[max]) { max-- }`). Never byte-slice `s[:max]` — splitting a multi-byte CJK character breaks PostgreSQL with `SQLSTATE 22021`. Put full raw outputs in object storage and store only bounded summaries or keys in SQL.
-- **Ship bounded retention and batched pruning.** Every trace/event table must have a retention window (e.g. 14 days after terminal run) and a periodic background pruner bounded by `MaxRowsPerSweep` and `BatchSize` (e.g. `LIMIT 5000` with a short pause between batches, daily budget above daily ingest volume). Guard child-table deletes with an `EXISTS` terminal-parent check so active runs are never pruned, and coordinate multi-replica sweeps with a database advisory lock.
-- **ClickHouse guardrails.** Alter TTLs on shard `*_local ON CLUSTER` tables with `ttl_only_drop_parts = 1` (never mutate Distributed tables directly), keep `IN` lists well below the 256 KiB `max_query_size` limit, and chunk wide time-range scans by hour or day.
-- **Keep transactions short.** Never hold an open DB transaction across LLM calls, HTTP requests, or long batch loops (avoids `idle-in-transaction` timeouts and row-lock contention).
+## Object storage (S3-compatible)
 
-## Transactions
-
-One form, and only the `tx` handles inside it:
-
-```go
-err := s.q.Transaction(func(tx *query.Query) error {
-	if err := tx.Order.WithContext(ctx).Create(order); err != nil {
-		return err
-	}
-	_, err := tx.Stock.WithContext(ctx).Where(tx.Stock.ID.Eq(id), tx.Stock.Left.Gte(n)).UpdateSimple(tx.Stock.Left.Sub(n))
-	return err
-})
-```
-
-Returning an error rolls back. Lock rows in a fixed order (by id) when one transaction touches several.
-
-## Deletes
-
-- Hard delete is the default. If a table needs history, add a `DeletedAt gorm.DeletedAt` column; then unique indexes on user-visible columns must include `deleted_at` (or use a PostgreSQL partial unique index `WHERE deleted_at IS NULL`), and `Unscoped()` stays out of services.
-- Records that carry decisions (who approved, when) are never deleted; they change state.
-- Deleting something already gone succeeds. Deleting something in the wrong state is a conflict.
-
-## Schema changes
-
-`AutoMigrate` at startup handles additive changes only: new tables, new nullable or defaulted columns, new indexes. Renames, type changes, `NOT NULL` on populated columns, and data backfills are explicit one-off steps reviewed like code: expand (add new), backfill, switch code, contract (drop old) in separate releases. A migration that meets data it does not expect stops and reports; it never "cleans" data on its own.
-
-The primary key has no explicit `type:` tag so that it auto-increments on both MySQL and SQLite.
-
-### PostgreSQL production guardrails
-
-- **DSN timeouts & separate migration path.** Auto-inject `statement_timeout=60000` (60s) and `idle_in_transaction_session_timeout=30000` (30s) into the runtime DSN. Run schema migrations over a separate migration DSN with `lock_timeout` set (or via a `-migrate-only` initContainer/Job) to avoid multi-replica DDL races and long lock queues.
-- **Startup retry.** Retry initial database connections with bounded exponential backoff so pods survive transient DB restarts without crash-looping.
-- **Self-healing online indexes.** Before running `CREATE INDEX CONCURRENTLY`, check `pg_index.indisvalid` and `DROP INDEX CONCURRENTLY` any invalid leftover from an interrupted rollout so subsequent startups self-heal.
+Stateless services store attachments and large artifacts in S3-compatible object storage (MinIO, SeaweedFS, cloud S3) rather than local pod disks:
+- **AWS SDK v2 compatibility:** set `UsePathStyle = true` and `RequestChecksumCalculationWhenRequired` / `ResponseChecksumValidationWhenRequired` for non-AWS S3 implementations.
+- **Isolation:** allocate one bucket and AccessKey per service (cross-bucket 403), store S3 credentials in a Kubernetes `Secret` (never a `ConfigMap`), and never mix business attachments with untrusted sandbox/runner buckets.
+- **Safe streaming:** stream multipart uploads without buffering in RAM; support `ETag` (`304`) and `Range` (`206`) on downloads with `X-Content-Type-Options: nosniff` and `Content-Disposition: attachment` for user uploads. Protect stateful storage PVs with `ReclaimPolicy: Retain`.
 
 ## Cache
 
-The `cache.Cache` interface is the only way to Redis (or the in-process cache in the lite profile). Nothing outside `biz/extension/cache` imports a Redis client.
-
-- Cache only reads that are expensive, read far more than written, and allowed to be stale for the TTL. Write the staleness bound next to the TTL constant.
-- Cache closed facts only. Never cache an error, a not-found, or a still-changing value such as today's count.
-- `cache.ErrMiss` means absent; any other error means the cache is down. A normal read falls back to the database and logs it. A guardrail (quota, permission) fails closed instead.
-- Fill the cache with `context.WithoutCancel(ctx)` so a client disconnect does not abort the fill.
-- Collapse concurrent misses of one key with `golang.org/x/sync/singleflight` in the service.
-- One key builder and one TTL constant per cached read path; include a version segment (`example:v1:<id>`) and bump it when the cached shape changes.
-- `TryLock` is for "only one instance does this at a time" (a scheduled job, a rebuild). It does not replace compare-and-set in the database.
+All cache access goes through `cache.Cache` (Redis in full profile, in-process in lite); nothing outside `biz/extension/cache` imports Redis.
+- Cache only expensive, read-heavy, closed facts (never errors, not-founds, or live counters); document staleness next to the versioned key (`example:v1:<id>`) and TTL constant.
+- Normal reads fall back to DB on cache errors (log it); quota/permission guardrails fail closed.
+- Fill caches with `context.WithoutCancel(ctx)` and collapse concurrent misses via `golang.org/x/sync/singleflight`.
+- `TryLock` coordinates single-runner background jobs; it never replaces database CAS.
